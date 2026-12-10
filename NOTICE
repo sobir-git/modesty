@@ -11,3 +11,17 @@ The model uses the MobileOne architecture described in:
 
 Runtime: TensorFlow Lite through the tflite_flutter package
 (Apache License 2.0, Copyright The TensorFlow Authors).
+
+The model's backbone was initialised from Apple's ImageNet-trained
+MobileOne-S0 weights (github.com/apple/ml-mobileone, via timm
+"mobileone_s0.apple_in1k") and then trained further, so the shipped
+weights are a modified derivative. Apple's original notice:
+
+  Copyright (C) 2022 Apple Inc. All Rights Reserved.
+  The Apple Software is provided by Apple on an "AS IS" basis. APPLE
+  MAKES NO WARRANTIES, EXPRESS OR IMPLIED, INCLUDING WITHOUT LIMITATION
+  THE IMPLIED WARRANTIES OF NON-INFRINGEMENT, MERCHANTABILITY AND FITNESS
+  FOR A PARTICULAR PURPOSE, REGARDING THE APPLE SOFTWARE OR ITS USE AND
+  OPERATION ALONE OR IN COMBINATION WITH YOUR PRODUCTS.
+  The name, trademarks, service marks or logos of Apple Inc. are not used
+  to endorse or promote this project.
