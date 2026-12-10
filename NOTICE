@@ -1,0 +1,13 @@
+modesty
+Copyright 2026 Sobir Bobiev
+
+This product includes software and model weights licensed under the
+Apache License, Version 2.0 (see LICENSE).
+
+The model uses the MobileOne architecture described in:
+  Pavan Kumar Anasosalu Vasu, James Gabriel, Jeff Zhu, Oncel Tuzel,
+  Anurag Ranjan. "MobileOne: An Improved One millisecond Mobile Backbone."
+  CVPR 2023.
+
+Runtime: TensorFlow Lite through the tflite_flutter package
+(Apache License 2.0, Copyright The TensorFlow Authors).

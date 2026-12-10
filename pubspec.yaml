@@ -1,0 +1,33 @@
+name: modesty
+description: >-
+  On-device filter for Flutter that blurs revealing product photos
+  (underwear, swimwear, nudity and similar) with a small bundled
+  TensorFlow Lite model. No server, no image leaves the phone.
+version: 0.1.0
+homepage: https://github.com/sobir-git/modesty
+repository: https://github.com/sobir-git/modesty
+issue_tracker: https://github.com/sobir-git/modesty/issues
+topics: [image, moderation, tflite, blur, nsfw]
+# Not on pub.dev yet: install from git (see README). Remove this line when
+# publishing.
+publish_to: none
+
+environment:
+  sdk: ^3.10.0
+  flutter: ">=3.38.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  crypto: ^3.0.6
+  path_provider: ^2.1.5
+  tflite_flutter: ^0.12.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  assets:
+    - assets/models/
