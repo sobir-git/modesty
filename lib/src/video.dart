@@ -1,13 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:get_thumbnail_video/index.dart';
 import 'package:get_thumbnail_video/video_thumbnail.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import 'filter.dart';
@@ -17,18 +14,18 @@ enum ModestVideoPhase {
   /// Nothing fetched yet: the cover is shown with a play affordance.
   idle,
 
-  /// Fetching the video and checking its frames. The cover stays.
+  /// Opening the stream and checking the cover frame. The cover stays.
   loading,
 
-  /// Checked (or the filter is off): the video can play.
+  /// The cover frame passed (or the filter is off): the video plays. The
+  /// other frames are checked while it plays.
   ready,
 
   /// A frame was flagged (or could not be checked under
-  /// [ModestyFailurePolicy.obscure]): the video is never played.
+  /// [ModestyFailurePolicy.obscure]): the video is not played, or stops.
   obscured,
 
-  /// The video could not be fetched or opened. [ModestVideoController.play]
-  /// tries again.
+  /// The video could not be opened. [ModestVideoController.play] tries again.
   failed,
 }
 
@@ -55,86 +52,46 @@ abstract class ModestVideoPlayer implements Listenable {
   Future<void> dispose();
 }
 
-/// Opens a player on a local video file.
-typedef ModestVideoPlayerFactory = ModestVideoPlayer Function(String path);
+/// Opens a player on [url] (streamed, with [headers]).
+typedef ModestVideoPlayerFactory = ModestVideoPlayer Function(String url, Map<String, String> headers);
 
-/// Downloads [url] (with [headers]) and returns the local file path.
-typedef ModestVideoFetcher = Future<String> Function(String url, Map<String, String> headers);
-
-/// Takes one frame of a local video as encoded image bytes (JPEG or PNG).
+/// Takes one frame of a video as encoded image bytes (JPEG or PNG).
 abstract class ModestFrameSampler {
-  Future<Uint8List> frameAt(String path, Duration at);
+  Future<Uint8List> frameAt(String url, Map<String, String> headers, Duration at);
 }
 
 /// Frames through `get_thumbnail_video` (Android MediaMetadataRetriever, iOS
-/// AVAssetImageGenerator), scaled down to [maxWidth]: the model looks at
-/// 160 px anyway.
+/// AVAssetImageGenerator), read straight from the URL with range requests and
+/// scaled down to [maxWidth]: the model looks at 160 px anyway.
 class PlatformFrameSampler implements ModestFrameSampler {
-  const PlatformFrameSampler({this.maxWidth = 320});
+  const PlatformFrameSampler({this.maxWidth = 320, this.timeout = const Duration(seconds: 20)});
   final int maxWidth;
 
+  /// A frame that takes longer counts as one that could not be taken.
+  final Duration timeout;
+
   @override
-  Future<Uint8List> frameAt(String path, Duration at) => VideoThumbnail.thumbnailData(
-        video: path,
+  Future<Uint8List> frameAt(String url, Map<String, String> headers, Duration at) => VideoThumbnail.thumbnailData(
+        video: url,
+        headers: headers,
         imageFormat: ImageFormat.JPEG,
         maxWidth: maxWidth,
         timeMs: at.inMilliseconds,
         quality: 80,
-      );
+      ).timeout(timeout);
 }
 
 /// A browser-like User-Agent: some video CDNs refuse requests without one.
 const modestVideoUserAgent =
     'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
 
-/// Downloads a video once into the app's temporary folder and reuses the file
-/// (keyed by the URL). Redirects are followed. Videos over [maxBytes] fail.
-Future<String> cachedVideoFetcher(String url, Map<String, String> headers, {int maxBytes = 64 << 20}) async {
-  final uri = Uri.parse(url);
-  if (uri.scheme != 'http' && uri.scheme != 'https') throw ArgumentError('Not an http(s) URL: $url');
-  final dir = Directory('${(await getTemporaryDirectory()).path}/modesty_video');
-  await dir.create(recursive: true);
-  final name = sha1.convert(utf8.encode(url)).toString();
-  final file = File('${dir.path}/$name.mp4');
-  if (await file.exists() && await file.length() > 0) return file.path;
-  final part = File('${file.path}.part');
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
-  try {
-    final req = await client.getUrl(uri);
-    headers.forEach(req.headers.set);
-    final res = await req.close().timeout(const Duration(seconds: 20));
-    if (res.statusCode != 200) {
-      await res.drain<void>();
-      throw HttpException('HTTP ${res.statusCode}', uri: uri);
-    }
-    if (res.contentLength > maxBytes) {
-      await res.drain<void>();
-      throw HttpException('Video too large (${res.contentLength} bytes)', uri: uri);
-    }
-    final sink = part.openWrite();
-    var n = 0;
-    try {
-      await for (final chunk in res.timeout(const Duration(seconds: 20))) {
-        n += chunk.length;
-        if (n > maxBytes) throw HttpException('Video too large', uri: uri);
-        sink.add(chunk);
-      }
-    } finally {
-      await sink.close();
-    }
-    await part.rename(file.path);
-    return file.path;
-  } catch (_) {
-    if (await part.exists()) await part.delete();
-    rethrow;
-  } finally {
-    client.close(force: true);
-  }
-}
-
-/// `video_player` on a local file.
+/// `video_player`, streaming [url] (a local path or `file://` URL plays the
+/// file).
 class VideoPlayerModestPlayer implements ModestVideoPlayer {
-  VideoPlayerModestPlayer(String path) : _c = VideoPlayerController.file(File(path));
+  VideoPlayerModestPlayer(String url, Map<String, String> headers)
+      : _c = url.startsWith('/') || url.startsWith('file://')
+            ? VideoPlayerController.file(File(url.startsWith('file://') ? Uri.parse(url).toFilePath() : url))
+            : VideoPlayerController.networkUrl(Uri.parse(url), httpHeaders: headers);
   final VideoPlayerController _c;
 
   @override
@@ -174,12 +131,14 @@ class VideoPlayerModestPlayer implements ModestVideoPlayer {
 /// playback can be shown inline and full screen, and paused from outside
 /// (for example when a gallery page scrolls away).
 ///
-/// Nothing is downloaded until [play] is called. Then the video is fetched
-/// once, a few frames ([frames], as shares of the duration; 0 is the cover
-/// frame) are checked with [filter], and only when every one is safe can the
-/// video play. Verdicts are cached by the filter under [frameKey], so a video
-/// seen before is decided without fetching when one of its frames was
-/// flagged, and without sampling when all were safe.
+/// Nothing is fetched until [play] is called. Then the video is streamed:
+/// the player opens while the cover frame is taken from the URL and checked
+/// with [filter], and only when the cover is safe does the video show and
+/// play. The other [frames] (shares of the duration) are checked while it
+/// plays; a flagged one stops it and shows the obscured cover. Verdicts are
+/// cached by the filter under [frameKey], so a video with a flagged frame
+/// seen before is decided without opening it, and a safe one without taking
+/// frames again.
 class ModestVideoController extends ChangeNotifier {
   ModestVideoController({
     required this.url,
@@ -187,9 +146,8 @@ class ModestVideoController extends ChangeNotifier {
     ModestyFilter? filter,
     this.frames = const [0, 0.25, 0.5, 0.75],
     bool muted = true,
-    this.looping = true,
+    this.looping = false,
     this.onResult,
-    ModestVideoFetcher? fetcher,
     ModestFrameSampler? sampler,
     ModestVideoPlayerFactory? playerFactory,
   })  : assert(frames.isNotEmpty && frames.every((f) => f >= 0 && f < 1)),
@@ -200,27 +158,32 @@ class ModestVideoController extends ChangeNotifier {
         },
         _filter = filter,
         _muted = muted,
-        _fetch = fetcher ?? cachedVideoFetcher,
         _sampler = sampler ?? const PlatformFrameSampler(),
         _newPlayer = playerFactory ?? VideoPlayerModestPlayer.new;
 
   final String url;
 
-  /// Sent with the download. A browser-like User-Agent is added when none is
-  /// given.
+  /// Sent with every request. A browser-like User-Agent is added when none
+  /// is given.
   final Map<String, String> httpHeaders;
 
-  /// Frames to check, as shares of the duration (0 = the cover frame, taken
-  /// a little after the start so it is not a black fade-in).
+  /// Frames to check, as shares of the duration. The smallest is the cover
+  /// frame, checked before anything shows; 0 means [coverAt] (a little after
+  /// the start, so it is not a black fade-in).
   final List<double> frames;
+
+  /// Plays again from the start at the end. When false (the default) the
+  /// video returns to its cover at the end ([started] turns false).
   final bool looping;
 
-  /// Called once per verdict: the first flagged frame's result, else the
-  /// cover frame's.
+  /// Called with the cover frame's verdict, and again with a later frame's
+  /// when that one is flagged.
   final ValueChanged<ModestyResult>? onResult;
 
+  /// Where share 0 is taken.
+  static const coverAt = Duration(milliseconds: 400);
+
   final ModestyFilter? _filter;
-  final ModestVideoFetcher _fetch;
   final ModestFrameSampler _sampler;
   final ModestVideoPlayerFactory _newPlayer;
 
@@ -231,12 +194,13 @@ class ModestVideoController extends ChangeNotifier {
 
   ModestyResult? _result;
 
-  /// The verdict, once known.
+  /// The verdict so far: the first flagged frame's result, else the cover
+  /// frame's.
   ModestyResult? get result => _result;
 
   Object? _error;
 
-  /// Why the video could not be fetched or opened ([ModestVideoPhase.failed]).
+  /// Why the video could not be opened ([ModestVideoPhase.failed]).
   Object? get error => _error;
 
   ModestVideoPlayer? _player;
@@ -246,6 +210,12 @@ class ModestVideoController extends ChangeNotifier {
 
   bool _muted;
   bool get muted => _muted;
+
+  bool _started = false;
+
+  /// Playing or paused part-way: the picture shows instead of the cover.
+  /// False before the first play, after [stop] and after the end.
+  bool get started => _started && _player != null;
   bool get playing => _player?.isPlaying ?? false;
   bool get buffering => _player?.isBuffering ?? false;
   Duration get position => _player?.position ?? Duration.zero;
@@ -262,10 +232,13 @@ class ModestVideoController extends ChangeNotifier {
   /// The cache key of frame [share] (see [frames]).
   String frameKey(double share) => '$url#frame=${(share * 100).round()}';
 
-  /// Plays: the first call fetches and checks the video, later calls resume.
+  /// Plays: the first call opens and checks the video, later calls resume
+  /// (from the start after the end or [stop]).
   Future<void> play() async {
     switch (_phase) {
       case ModestVideoPhase.ready:
+        _started = true;
+        _notify();
         await _player?.play();
       case ModestVideoPhase.obscured:
         return;
@@ -281,6 +254,17 @@ class ModestVideoController extends ChangeNotifier {
 
   Future<void> togglePlay() => playing ? pause() : play();
 
+  /// Pauses and goes back to the cover; the next [play] starts from the
+  /// beginning.
+  Future<void> stop() async {
+    final p = _player;
+    _started = false;
+    _notify();
+    if (p == null) return;
+    await p.pause();
+    await p.seekTo(Duration.zero);
+  }
+
   Future<void> setMuted(bool muted) async {
     _muted = muted;
     _notify();
@@ -290,6 +274,22 @@ class ModestVideoController extends ChangeNotifier {
   Future<void> toggleMute() => setMuted(!_muted);
 
   Future<void> seekTo(Duration position) async => _player?.seekTo(position);
+
+  Duration _at(double share, Duration dur) =>
+      share == 0 ? coverAt : Duration(microseconds: (dur.inMicroseconds * share).round());
+
+  Future<ModestyResult?> _check(double share, Duration at, Future<void> cancel) async {
+    Uint8List bytes;
+    try {
+      bytes = await _sampler.frameAt(url, httpHeaders, at);
+    } catch (_) {
+      // An empty image fails to decode: the filter's failure policy
+      // answers, and the failure is reported like any other.
+      bytes = Uint8List(0);
+    }
+    if (_disposed) return null;
+    return filter.check(frameKey(share), bytes: bytes, cancel: cancel);
+  }
 
   Future<void> _load() async {
     _error = null;
@@ -302,68 +302,94 @@ class ModestVideoController extends ChangeNotifier {
       final r = f.peek(frameKey(s));
       if (r != null) known[s] = r;
     }
-    // A flagged frame seen before: decided without any download.
+    // A flagged frame seen before: decided without opening the video.
     final flagged = known.values.where((r) => r.obscured).firstOrNull;
     if (flagged != null && !f.revealObscured.value) {
       _decide(flagged);
       return;
     }
-    ModestVideoPlayer? player;
-    final String path;
+    final cover = shares.first;
+    final player = _newPlayer(url, httpHeaders);
+    // The stream opens while the cover frame is taken and checked.
+    final opened = player.initialize();
+    Future<ModestyResult?> coverCheck() async {
+      final k = known[cover];
+      if (k != null) return k;
+      if (cover > 0) await opened;
+      return _check(cover, _at(cover, player.duration), cancel.future);
+    }
+
+    final checked = coverCheck();
     try {
-      path = await _fetch(url, httpHeaders);
-      if (_disposed) return;
-      player = _newPlayer(path);
-      await player.initialize();
+      await opened;
     } catch (e) {
-      await player?.dispose();
+      unawaited(checked.then((_) {}, onError: (_) {}));
+      await player.dispose();
       if (_disposed) return;
       _error = e;
       _set(ModestVideoPhase.failed);
       return;
     }
-    if (_disposed) {
+    ModestyResult? r;
+    try {
+      r = await checked;
+    } catch (_) {
+      r = null;
+    }
+    if (_disposed || r == null) {
       await player.dispose();
       return;
     }
-    final results = <ModestyResult>[];
-    final dur = player.duration;
-    for (final s in shares) {
-      var r = known[s];
-      if (r == null) {
-        var at = Duration(microseconds: (dur.inMicroseconds * s).round());
-        if (s == 0) at = Duration(milliseconds: dur.inMilliseconds ~/ 10).clamp(Duration.zero, const Duration(milliseconds: 500));
-        Uint8List bytes;
-        try {
-          bytes = await _sampler.frameAt(path, at);
-        } catch (_) {
-          // An empty image fails to decode: the filter's failure policy
-          // answers, and the failure is reported like any other.
-          bytes = Uint8List(0);
-        }
-        if (_disposed) break;
-        r = await f.check(frameKey(s), bytes: bytes, cancel: cancel.future);
-      }
-      if (r == null || _disposed) break;
-      results.add(r);
-      // One flagged frame is enough.
-      if (r.obscured) break;
-    }
-    if (_disposed || results.isEmpty) {
+    if (r.obscured && !f.revealObscured.value) {
       await player.dispose();
+      _decide(r);
       return;
     }
-    final verdict = results.where((r) => r.obscured).firstOrNull ?? results.first;
-    if (verdict.obscured && !f.revealObscured.value) {
-      await player.dispose();
-      _decide(verdict);
-      return;
-    }
-    _player = player..addListener(_notify);
+    _player = player..addListener(_onPlayer);
     await player.setLooping(looping);
     await player.setVolume(_muted ? 0 : 1);
-    _decide(verdict);
-    if (!_disposed) await player.play();
+    _started = true;
+    _decide(r);
+    if (_disposed) return;
+    await player.play();
+    unawaited(_checkRest(shares.skip(1), known, player.duration, cancel.future));
+  }
+
+  /// The frames after the cover, while the video plays.
+  Future<void> _checkRest(Iterable<double> shares, Map<double, ModestyResult> known, Duration dur,
+      Future<void> cancel) async {
+    for (final s in shares) {
+      final r = known[s] ?? await _check(s, _at(s, dur), cancel);
+      if (r == null || _disposed) return;
+      if (!r.obscured) continue;
+      _result = r;
+      onResult?.call(r);
+      if (filter.revealObscured.value) {
+        _notify();
+        return;
+      }
+      final p = _player;
+      _player = null;
+      _started = false;
+      p?.removeListener(_onPlayer);
+      _set(ModestVideoPhase.obscured);
+      await p?.pause();
+      await p?.dispose();
+      return;
+    }
+  }
+
+  void _onPlayer() {
+    final p = _player;
+    if (p != null && !looping && _started && !p.isPlaying) {
+      final d = p.duration;
+      if (d > Duration.zero && p.position >= d - const Duration(milliseconds: 150)) {
+        // The end: back to the cover, ready to play from the start.
+        _started = false;
+        unawaited(p.seekTo(Duration.zero));
+      }
+    }
+    _notify();
   }
 
   void _decide(ModestyResult r) {
@@ -388,12 +414,9 @@ class ModestVideoController extends ChangeNotifier {
     if (c != null && !c.isCompleted) c.complete();
     final p = _player;
     _player = null;
-    p?.removeListener(_notify);
+    p?.removeListener(_onPlayer);
     unawaited(p?.dispose());
     super.dispose();
   }
 }
 
-extension on Duration {
-  Duration clamp(Duration lo, Duration hi) => this < lo ? lo : (this > hi ? hi : this);
-}

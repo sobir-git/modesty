@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- `ModestVideo` streams instead of downloading the whole file first: the player opens while the cover frame is taken from the URL and checked, and the picture shows as soon as the cover frame passed. The other frames are checked while the video plays; a flagged one stops it and shows the obscured cover. `onResult` may now be called twice (the cover's verdict, then a flagged later frame's).
+- At the end the video returns to its cover (`started` is false) and plays again from the start on the next `play()`; `looping` now defaults to false. New `stop()`, `started` (also on `ModestVideoStatus`) and `ModestVideoController.coverAt`.
+- Breaking: `ModestFrameSampler.frameAt(url, headers, at)` and `ModestVideoPlayerFactory(url, headers)` take the URL and headers; `fetcher` and `cachedVideoFetcher` are gone.
+
 ## 0.2.0
 
 - `ModestVideo` and `ModestVideoController`: a network video that plays only after its cover frame and a few sampled frames (default 4) pass the model. Nothing is fetched before play; the video is downloaded once and both sampled and played from the local file. One flagged frame shows the obscured cover instead; frames that cannot be taken follow the failure policy. Frame verdicts are cached (`'<url>#frame=N'`). Muted by default, loops, own controls through `controlsBuilder`, full screen through a shared controller and `onFullscreen`.

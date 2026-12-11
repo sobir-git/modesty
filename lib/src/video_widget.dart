@@ -12,6 +12,7 @@ class ModestVideoStatus {
     required this.phase,
     required this.loading,
     required this.playing,
+    required this.started,
     required this.muted,
     required this.position,
     required this.duration,
@@ -25,16 +26,21 @@ class ModestVideoStatus {
 
   final ModestVideoPhase phase;
 
-  /// Fetching and checking, or the player is buffering.
+  /// Opening and checking the cover frame, or the player is buffering.
   final bool loading;
   final bool playing;
+
+  /// The picture shows (playing or paused part-way); false on the cover
+  /// before the first play, after the end and after
+  /// [ModestVideoController.stop].
+  final bool started;
   final bool muted;
   final Duration position;
   final Duration duration;
   final ModestyResult? result;
   final Object? error;
 
-  /// Plays (fetching and checking first when needed; retries after a
+  /// Plays (opening and checking first when needed; retries after a
   /// failure) or pauses.
   final VoidCallback togglePlay;
   final VoidCallback toggleMute;
@@ -69,12 +75,12 @@ class ModestVideoLabels {
 /// A video that plays only after its frames passed the filter (see
 /// [ModestVideoController]).
 ///
-/// - Idle, loading, failed: [coverBuilder] (your poster image, checked on
-///   its own, for example a [ModestImage]) with the controls over it. Nothing
-///   is downloaded before the first tap on play.
-/// - Ready: the video, muted by default, with the controls.
+/// - Idle, loading, failed, and after the end: [coverBuilder] (your poster
+///   image, checked on its own, for example a [ModestImage]) with the
+///   controls over it. Nothing is fetched before the first tap on play.
+/// - Ready: the streamed video, muted by default, with the controls.
 /// - Obscured: [obscuredBuilder] around the cover (default: [ModestBlur]);
-///   the video is never played. With [ModestyFilter.revealObscured] on
+///   the video is not played, or stops when a later frame is flagged. With [ModestyFilter.revealObscured] on
 ///   (debug), the video plays inside [revealedBuilder] instead.
 ///
 /// The widget does not own [controller]: two widgets may show one controller
@@ -132,8 +138,9 @@ class ModestVideo extends StatelessWidget {
           final c = controller;
           final status = ModestVideoStatus(
             phase: c.phase,
-            loading: c.phase == ModestVideoPhase.loading || (c.phase == ModestVideoPhase.ready && c.buffering),
+            loading: c.phase == ModestVideoPhase.loading || (c.started && c.buffering),
             playing: c.playing,
+            started: c.started,
             muted: c.muted,
             position: c.position,
             duration: c.duration,
@@ -155,7 +162,7 @@ class ModestVideo extends StatelessWidget {
           }
           final player = c.player;
           Widget picture;
-          if (c.phase == ModestVideoPhase.ready && player != null) {
+          if (c.phase == ModestVideoPhase.ready && player != null && c.started) {
             picture = ColoredBox(
               color: background,
               child: ClipRect(
@@ -254,6 +261,7 @@ class ModestVideoDefaultControls extends StatelessWidget {
         return const SizedBox.shrink();
       case ModestVideoPhase.idle:
       case ModestVideoPhase.failed:
+      case ModestVideoPhase.ready when !s.started:
         final retry = s.phase == ModestVideoPhase.failed;
         return Center(
           child: _round(retry ? Icons.refresh_rounded : Icons.play_arrow_rounded, retry ? labels.retry : labels.play,
