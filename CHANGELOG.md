@@ -4,6 +4,7 @@
 
 - `ModestVideo` streams instead of downloading the whole file first: the player opens while the cover frame is taken from the URL and checked, and the picture shows as soon as the cover frame passed. The other frames are checked while the video plays; a flagged one stops it and shows the obscured cover. `onResult` may now be called twice (the cover's verdict, then a flagged later frame's).
 - At the end the video returns to its cover (`started` is false) and plays again from the start on the next `play()`; `looping` now defaults to false. New `stop()`, `started` (also on `ModestVideoStatus`) and `ModestVideoController.coverAt`.
+- A cover frame that cannot be taken (network, timeout) now fails like the video (`failed`, play retries) instead of being judged by the failure policy; a later one is skipped. Frames taken but not decodable still follow the policy. `PlatformFrameSampler.timeout` (30 s).
 - Breaking: `ModestFrameSampler.frameAt(url, headers, at)` and `ModestVideoPlayerFactory(url, headers)` take the URL and headers; `fetcher` and `cachedVideoFetcher` are gone.
 
 ## 0.2.0

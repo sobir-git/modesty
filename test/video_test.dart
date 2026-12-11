@@ -78,9 +78,9 @@ class FakePlayer extends ChangeNotifier implements ModestVideoPlayer {
 /// Frames by time: [scores] maps a frame's millisecond to its fake score;
 /// missing times score 0.1 (safe). [fail] throws for every frame.
 class FakeSampler implements ModestFrameSampler {
-  FakeSampler({this.scores = const {}, this.fail = false, this.gate});
+  FakeSampler({this.scores = const {}, this.fail = false, this.failAfterCover = false, this.gate});
   final Map<int, double> scores;
-  final bool fail;
+  final bool fail, failAfterCover;
   final Future<void>? gate;
   final asked = <int>[];
   Map<String, String>? headers;
@@ -90,14 +90,20 @@ class FakeSampler implements ModestFrameSampler {
     asked.add(at.inMilliseconds);
     this.headers = headers;
     if (gate != null) await gate;
-    if (fail) throw StateError('no frame');
-    return image(scores[at.inMilliseconds] ?? 0.1);
+    if (fail || (failAfterCover && asked.length > 1)) throw StateError('no frame');
+    final score = scores[at.inMilliseconds] ?? 0.1;
+    return score < 0 ? Uint8List(0) : image(score);
   }
 }
 
 class Rig {
-  Rig({Map<int, double> scores = const {}, bool failFrames = false, ModestyFilter? filter, this.failOpen})
-      : sampler = FakeSampler(scores: scores, fail: failFrames),
+  Rig({
+    Map<int, double> scores = const {},
+    bool failFrames = false,
+    bool failAfterCover = false,
+    ModestyFilter? filter,
+    this.failOpen,
+  })  : sampler = FakeSampler(scores: scores, fail: failFrames, failAfterCover: failAfterCover),
         filter = filter ?? fakeFilter(runtime: FakeRuntime());
   final FakeSampler sampler;
   final ModestyFilter filter;
@@ -214,8 +220,23 @@ void main() {
     expect(c.result!.obscured, isTrue);
   });
 
-  testWidgets('frames that cannot be taken follow the failure policy (obscure)', (t) async {
+  testWidgets('a cover frame that cannot be taken fails like the video: nothing shows, play retries', (t) async {
     final rig = Rig(failFrames: true);
+    final c = rig.controller();
+    addTearDown(c.dispose);
+    await t.pumpWidget(_app(c));
+    await t.tap(find.byIcon(Icons.play_arrow_rounded));
+    await t.pumpAndSettle();
+    expect(c.phase, ModestVideoPhase.failed);
+    expect(c.error, isA<StateError>());
+    expect(c.result, isNull);
+    expect(rig.players.single.disposed, isTrue);
+    expect(find.byKey(_view), findsNothing);
+    expect(find.byIcon(Icons.refresh_rounded), findsOneWidget);
+  });
+
+  testWidgets('a frame taken but not decodable follows the failure policy (obscure)', (t) async {
+    final rig = Rig(scores: {400: -1});
     final c = rig.controller();
     addTearDown(c.dispose);
     await t.pumpWidget(_app(c));
@@ -226,8 +247,8 @@ void main() {
     expect(find.byKey(_view), findsNothing);
   });
 
-  testWidgets('frames that cannot be taken play under ModestyFailurePolicy.show', (t) async {
-    final rig = Rig(failFrames: true, filter: fakeFilter(onFailure: ModestyFailurePolicy.show));
+  testWidgets('... and plays under ModestyFailurePolicy.show', (t) async {
+    final rig = Rig(scores: {400: -1}, filter: fakeFilter(onFailure: ModestyFailurePolicy.show));
     final c = rig.controller();
     addTearDown(c.dispose);
     await t.pumpWidget(_app(c));
@@ -235,6 +256,17 @@ void main() {
     await t.pumpAndSettle();
     expect(c.phase, ModestVideoPhase.ready);
     expect(find.byKey(_view), findsOneWidget);
+  });
+
+  testWidgets('a later frame that cannot be taken is skipped; the video plays on', (t) async {
+    final rig = Rig(failAfterCover: true);
+    final c = rig.controller();
+    addTearDown(c.dispose);
+    await c.play();
+    await t.pumpAndSettle();
+    expect(c.phase, ModestVideoPhase.ready);
+    expect(c.playing, isTrue);
+    expect(rig.sampler.asked, [400, 2500, 5000, 7500]);
   });
 
   testWidgets('cached verdicts: safe frames are not taken again, a flagged video is not opened again', (t) async {

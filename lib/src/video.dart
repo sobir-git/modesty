@@ -64,7 +64,7 @@ abstract class ModestFrameSampler {
 /// AVAssetImageGenerator), read straight from the URL with range requests and
 /// scaled down to [maxWidth]: the model looks at 160 px anyway.
 class PlatformFrameSampler implements ModestFrameSampler {
-  const PlatformFrameSampler({this.maxWidth = 320, this.timeout = const Duration(seconds: 20)});
+  const PlatformFrameSampler({this.maxWidth = 320, this.timeout = const Duration(seconds: 30)});
   final int maxWidth;
 
   /// A frame that takes longer counts as one that could not be taken.
@@ -278,15 +278,11 @@ class ModestVideoController extends ChangeNotifier {
   Duration _at(double share, Duration dur) =>
       share == 0 ? coverAt : Duration(microseconds: (dur.inMicroseconds * share).round());
 
+  /// Takes frame [share] and checks it. Throws when the frame cannot be
+  /// taken (slow or broken network): that is not a verdict. A frame that is
+  /// taken but cannot be decoded gets the filter's failure policy.
   Future<ModestyResult?> _check(double share, Duration at, Future<void> cancel) async {
-    Uint8List bytes;
-    try {
-      bytes = await _sampler.frameAt(url, httpHeaders, at);
-    } catch (_) {
-      // An empty image fails to decode: the filter's failure policy
-      // answers, and the failure is reported like any other.
-      bytes = Uint8List(0);
-    }
+    final bytes = await _sampler.frameAt(url, httpHeaders, at);
     if (_disposed) return null;
     return filter.check(frameKey(share), bytes: bytes, cancel: cancel);
   }
@@ -319,22 +315,24 @@ class ModestVideoController extends ChangeNotifier {
       return _check(cover, _at(cover, player.duration), cancel.future);
     }
 
-    final checked = coverCheck();
+    Object? coverError;
+    final checked = coverCheck().catchError((Object e) {
+      coverError = e;
+      return null;
+    });
+    ModestyResult? r;
     try {
       await opened;
+      r = await checked;
+      // A cover frame that cannot be taken fails like the video itself:
+      // nothing shows, and play tries again.
+      if (coverError != null) throw coverError!;
     } catch (e) {
-      unawaited(checked.then((_) {}, onError: (_) {}));
       await player.dispose();
       if (_disposed) return;
       _error = e;
       _set(ModestVideoPhase.failed);
       return;
-    }
-    ModestyResult? r;
-    try {
-      r = await checked;
-    } catch (_) {
-      r = null;
     }
     if (_disposed || r == null) {
       await player.dispose();
@@ -359,7 +357,13 @@ class ModestVideoController extends ChangeNotifier {
   Future<void> _checkRest(Iterable<double> shares, Map<double, ModestyResult> known, Duration dur,
       Future<void> cancel) async {
     for (final s in shares) {
-      final r = known[s] ?? await _check(s, _at(s, dur), cancel);
+      ModestyResult? r;
+      try {
+        r = known[s] ?? await _check(s, _at(s, dur), cancel);
+      } catch (_) {
+        // Could not be taken (network): the next one may.
+        continue;
+      }
       if (r == null || _disposed) return;
       if (!r.obscured) continue;
       _result = r;
