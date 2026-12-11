@@ -383,11 +383,17 @@ class ModestVideoController extends ChangeNotifier {
     }
   }
 
+  /// The player was playing at its last change: the end is the moment it
+  /// stops near the end, not any later look at a stale position.
+  bool _wasPlaying = false;
+
   void _onPlayer() {
     final p = _player;
-    if (p != null && !looping && _started && !p.isPlaying) {
+    if (p != null) {
+      final stopped = _wasPlaying && !p.isPlaying;
+      _wasPlaying = p.isPlaying;
       final d = p.duration;
-      if (d > Duration.zero && p.position >= d - const Duration(milliseconds: 150)) {
+      if (stopped && !looping && _started && d > Duration.zero && p.position >= d - const Duration(milliseconds: 250)) {
         // The end: back to the cover, ready to play from the start.
         _started = false;
         unawaited(p.seekTo(Duration.zero));

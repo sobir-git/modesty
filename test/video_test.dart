@@ -21,6 +21,9 @@ class FakePlayer extends ChangeNotifier implements ModestVideoPlayer {
   Duration _position = Duration.zero;
   Object? failInit;
 
+  /// Like the platform player: a seek lands later than it is asked for.
+  bool slowSeek = false;
+
   @override
   Future<void> initialize() async {
     if (failInit != null) throw failInit!;
@@ -39,6 +42,8 @@ class FakePlayer extends ChangeNotifier implements ModestVideoPlayer {
   double get aspectRatio => 1;
   @override
   Future<void> play() async {
+    // The platform reports a stale value (still stopped at the end) first.
+    if (slowSeek) notifyListeners();
     _playing = true;
     notifyListeners();
   }
@@ -58,6 +63,7 @@ class FakePlayer extends ChangeNotifier implements ModestVideoPlayer {
 
   @override
   Future<void> seekTo(Duration position) async {
+    if (slowSeek) await Future<void>.delayed(const Duration(milliseconds: 50));
     _position = position;
     notifyListeners();
   }
@@ -345,6 +351,23 @@ void main() {
     expect(c.started, isTrue);
     expect(p.isPlaying, isTrue);
     expect(rig.opens, 1);
+  });
+
+  testWidgets('play right after the end keeps the picture while the seek back is still on its way', (t) async {
+    final rig = Rig();
+    final c = rig.controller();
+    addTearDown(c.dispose);
+    await t.pumpWidget(_app(c));
+    await c.play();
+    await t.pumpAndSettle();
+    final p = rig.players.single..slowSeek = true;
+    p.end();
+    expect(c.started, isFalse);
+    await c.play(); // the position is still at the end
+    await t.pump(const Duration(milliseconds: 100));
+    expect(c.started, isTrue);
+    expect(p.isPlaying, isTrue);
+    expect(find.byKey(_view), findsOneWidget);
   });
 
   testWidgets('a looping video keeps its picture at the end', (t) async {
