@@ -9,4 +9,6 @@ export 'src/loader.dart';
 export 'src/model.dart';
 export 'src/preprocess.dart' show modelInputFromEncoded, modelInputFromRgba;
 export 'src/runtime.dart';
+export 'src/video.dart';
+export 'src/video_widget.dart';
 export 'src/widget.dart';

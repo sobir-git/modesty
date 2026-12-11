@@ -3,7 +3,7 @@ description: >-
   On-device filter for Flutter that blurs revealing product photos
   (underwear, swimwear, nudity and similar) with a small bundled
   TensorFlow Lite model. No server, no image leaves the phone.
-version: 0.1.0
+version: 0.2.0
 homepage: https://github.com/sobir-git/modesty
 repository: https://github.com/sobir-git/modesty
 issue_tracker: https://github.com/sobir-git/modesty/issues
@@ -22,6 +22,8 @@ dependencies:
   crypto: ^3.0.6
   path_provider: ^2.1.5
   tflite_flutter: ^0.12.1
+  video_player: ^2.11.1
+  get_thumbnail_video: ^0.7.3
 
 dev_dependencies:
   flutter_test:

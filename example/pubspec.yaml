@@ -1,5 +1,5 @@
 name: modesty_example
-description: Shows a grid of images through ModestImage.
+description: Shows images through ModestImage and a video through ModestVideo.
 publish_to: none
 version: 1.0.0
 

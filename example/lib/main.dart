@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:modesty/modesty.dart';
 
+import 'video_demo.dart';
+
 /// Paste the image URLs you want to try (product photos work best).
 const urls = <String>[
   'https://picsum.photos/id/1011/600/600',
@@ -36,6 +38,13 @@ class ExampleApp extends StatelessWidget {
           appBar: AppBar(
             title: const Text('modesty'),
             actions: [
+              Builder(
+                builder: (context) => IconButton(
+                  tooltip: 'Video',
+                  icon: const Icon(Icons.play_circle_outline),
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const VideoDemo())),
+                ),
+              ),
               // Debug only: never give end users this switch.
               ValueListenableBuilder<bool>(
                 valueListenable: ModestyFilter.shared.revealObscured,

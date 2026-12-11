@@ -102,6 +102,32 @@ ModestyFilter(
 
 `onEvent` receives `modelReady`, `modelFailed` (with an error code), `scored` (with fetch, decode and inference times), `cacheHit` and `failed` (with an error code). Failure codes: `load_failed`, `pin_mismatch`, `bad_signature`, `timeout`, `inference_failed`, `decode_failed`, `fetch_failed`.
 
+## Video
+
+`ModestVideo` plays a network video only after a few of its frames passed the same model. It was made for product videos (an mp4 of a few MB on a marketplace CDN).
+
+```dart
+final video = ModestVideoController(url: product.videoUrl);   // in initState; dispose() it later
+
+ModestVideo(
+  controller: video,
+  coverBuilder: (_) => ModestImage(url: product.imageUrl, builder: (_) => Image.network(product.imageUrl, fit: BoxFit.cover)),
+  onFullscreen: () => Navigator.of(context).push(/* a route with another ModestVideo on the same controller */),
+)
+```
+
+- **Nothing is downloaded before play.** The widget shows your cover with a play button. The first `play()` (a tap, or your own call) fetches the video.
+- **Fetched once, checked on the device.** The video is downloaded once into the app's temporary folder (`cachedVideoFetcher`; redirects followed, 64 MB cap). Frames are then taken from the local file (`PlatformFrameSampler`, through [`get_thumbnail_video`](https://pub.dev/packages/get_thumbnail_video): Android MediaMetadataRetriever, iOS AVAssetImageGenerator) and the player plays the same file, so nothing is downloaded twice. Streaming would start sooner but would fetch the frames a second time. Product videos are short, so the download is the cheaper choice.
+- **Frames:** `frames` are shares of the duration, by default `[0, 0.25, 0.5, 0.75]`. Share 0 is the cover frame, taken a little after the start (a tenth of the video, at most 0.5 s) so it is not a black fade-in. Checking stops at the first flagged frame.
+- **Verdicts.** One flagged frame and the video is never played: the cover is shown through `obscuredBuilder` (default `ModestBlur`). A frame that cannot be taken or decoded gets the filter's failure policy (`obscure` by default). Each frame's score is cached under `controller.frameKey(share)` (`'<url>#frame=25'`): a video seen before is decided without a download when one of its frames was flagged, and without sampling when all were safe. `onResult` gets one result per verdict (the first flagged frame's, else the cover frame's). With `revealObscured` on (debug), a flagged video plays inside `revealedBuilder`.
+- **A browser-like User-Agent** is sent unless `httpHeaders` has one: some CDNs refuse requests without it.
+- **Muted by default**, loops. `controller.toggleMute()`, `pause()`, `play()`, `seekTo()`; `phase` (`idle`, `loading`, `ready`, `obscured`, `failed`), `playing`, `muted`, `position`, `duration`, `result`, `error`. A failed download goes to `failed`; `play()` tries again.
+- **One controller, two places.** The caller owns the controller, so the same playback can be shown inline and full screen (one at a time), and paused from outside, for example when a gallery page scrolls away.
+- **Your controls.** `controlsBuilder` gets a `ModestVideoStatus` (phase, loading, playing, muted, position, duration, progress, result, error, and `togglePlay`, `toggleMute`, `seek`, `fullscreen`) and draws everything over the cover or the video; `loadingBuilder` draws the waiting state. The defaults are plain Material controls and a spinner. Words for screen readers come from `labels` (`ModestVideoLabels`).
+- **Testing:** pass `fetcher`, `sampler` and `playerFactory` to the controller (see `test/video_test.dart`).
+
+Setup: Android needs `android.permission.INTERNET` in the app's manifest (an app that loads network images has it already); plain `http://` video URLs also need cleartext traffic allowed (Android network security config, iOS App Transport Security). `video_player` needs Android minSdk 24 and iOS 13.
+
 ## What it detects, and its limits
 
 - **Target:** product photos that show underwear, lingerie, swimwear, nudity or similarly revealing clothing or poses. This is a modesty filter for shops, so it flags more than explicit content.
@@ -109,7 +135,7 @@ ModestyFilter(
 - **The score is not a probability.** It ranks images. The threshold was chosen to catch most revealing photos, and that has a cost: some harmless photos are blurred too (skin-coloured products, close-ups, fitness wear). See [MODEL_CARD.md](MODEL_CARD.md) for measured rates.
 - **It makes mistakes in both directions.** Some revealing photos pass. Do not use it as the only safeguard where a miss is unacceptable.
 - **Whole image, 160 px.** The model sees the whole picture shrunk to 160×160. Small details in large collages or very tall description images can be missed.
-- **Animated images:** only the first frame is checked. **Video** is not checked. Cover video posters and do not autoplay unchecked video.
+- **Animated images:** only the first frame is checked. **Video:** use `ModestVideo`, which checks a few sampled frames (not every frame) before playing.
 
 ## Use without Flutter
 
@@ -149,7 +175,7 @@ print(score, "obscure" if score >= 0.455037385225296 else "show")
 
 ## Example
 
-`example/` is a small app showing a grid of images through `ModestImage`. Run it with `cd example && flutter run`.
+`example/` is a small app showing a grid of images through `ModestImage`, and a video through `ModestVideo` (the play button in the app bar). Run it with `cd example && flutter run`.
 
 ## License
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- `ModestVideo` and `ModestVideoController`: a network video that plays only after its cover frame and a few sampled frames (default 4) pass the model. Nothing is fetched before play; the video is downloaded once and both sampled and played from the local file. One flagged frame shows the obscured cover instead; frames that cannot be taken follow the failure policy. Frame verdicts are cached (`'<url>#frame=N'`). Muted by default, loops, own controls through `controlsBuilder`, full screen through a shared controller and `onFullscreen`.
+- New dependencies: `video_player`, `get_thumbnail_video`.
+
 ## 0.1.0
 
 First release.
