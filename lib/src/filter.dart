@@ -351,7 +351,7 @@ class ModestyFilter {
     }, onError: (Object e) {
       final code = e is ModestyModelException ? e.reason : 'load_failed';
       _modelError = code;
-      _permanent = code == 'pin_mismatch' || code == 'bad_signature';
+      _permanent = code == 'pin_mismatch' || code == 'bad_signature' || code == 'unsupported';
       _retryAt = DateTime.now().add(const Duration(seconds: 30));
       if (identical(_runtime, future)) _runtime = null;
       _emit(ModestyEvent(ModestyEventType.modelFailed, error: code));

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Compiles for the web: `IsolateRuntime` (TensorFlow Lite through `dart:ffi`) is now a conditional export, and on the web `IsolateRuntime.start` fails with the new reason `unsupported`, which counts as permanent (no retry every 30 s). Images get the failure policy there.
+
 ## 0.3.0
 
 - `ModestVideo` streams instead of downloading the whole file first: the player opens while the cover frame is taken from the URL and checked, and the picture shows as soon as the cover frame passed. The other frames are checked while the video plays; a flagged one stops it and shows the obscured cover. `onResult` may now be called twice (the cover's verdict, then a flagged later frame's).

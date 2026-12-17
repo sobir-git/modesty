@@ -27,7 +27,7 @@ dependencies:
       url: https://github.com/sobir-git/modesty
 ```
 
-Platforms: Android and iOS, through [`tflite_flutter`](https://pub.dev/packages/tflite_flutter). Web and desktop are not tested. On those platforms the model is unavailable and the failure policy applies.
+Platforms: Android and iOS, through [`tflite_flutter`](https://pub.dev/packages/tflite_flutter). The package also compiles for the web, where TensorFlow Lite does not run: the model fails to load with the reason `unsupported`, and every image gets the failure policy (an app can switch the filter off there with `enabled = false`). Desktop is not tested.
 
 ## Use
 
