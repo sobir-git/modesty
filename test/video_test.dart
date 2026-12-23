@@ -54,6 +54,12 @@ class FakePlayer extends ChangeNotifier implements ModestVideoPlayer {
     notifyListeners();
   }
 
+  /// Playback got to [p].
+  void at(Duration p) {
+    _position = p;
+    notifyListeners();
+  }
+
   /// The video reached its end (the platform player stops there).
   void end() {
     _position = duration;
@@ -109,6 +115,7 @@ class Rig {
     bool failAfterCover = false,
     ModestyFilter? filter,
     this.failOpen,
+    this.checked,
   })  : sampler = FakeSampler(scores: scores, fail: failFrames, failAfterCover: failAfterCover),
         filter = filter ?? fakeFilter(runtime: FakeRuntime());
   final FakeSampler sampler;
@@ -116,6 +123,9 @@ class Rig {
   Object? failOpen;
   final players = <FakePlayer>[];
   final results = <ModestyResult>[];
+  final starts = <ModestVideoStart>[];
+  final failures = <ModestVideoFailure>[];
+  final ValueNotifier<ModestVideoChecked>? checked;
 
   /// Players opened (each one streams the video).
   int get opens => players.length;
@@ -126,6 +136,9 @@ class Rig {
         httpHeaders: httpHeaders,
         looping: looping,
         onResult: results.add,
+        onStart: starts.add,
+        onFailure: failures.add,
+        checked: checked,
         sampler: sampler,
         playerFactory: (url, h) {
           final p = FakePlayer(url, h)..failInit = failOpen;
@@ -186,44 +199,151 @@ void main() {
     expect(rig.sampler.headers!['User-Agent'], modestVideoUserAgent);
   });
 
-  testWidgets('a flagged cover frame: obscured cover, the video never shows', (t) async {
+  testWidgets('a flagged cover frame: blurred until the next safe frame, playback goes on', (t) async {
     final rig = Rig(scores: {400: 0.9});
     final c = rig.controller();
     addTearDown(c.dispose);
     await t.pumpWidget(_app(c));
     await t.tap(find.byIcon(Icons.play_arrow_rounded));
     await t.pumpAndSettle();
-    expect(c.phase, ModestVideoPhase.obscured);
+    final p = rig.players.single;
+    expect(p.isPlaying, isTrue);
+    expect(c.obscured, isTrue);
     expect(find.byKey(_view), findsNothing);
     expect(find.byType(ModestBlur), findsOneWidget);
     expect(find.byKey(_cover), findsOneWidget); // inside the blur
-    expect(rig.players.single.disposed, isTrue);
-    expect(rig.players.single.isPlaying, isFalse);
-    expect(rig.sampler.asked, [400]);
-    expect(rig.results.single.obscured, isTrue);
     expect(find.bySemanticsLabel('Hidden video'), findsOneWidget);
-    // Play does nothing now.
-    await c.play();
-    expect(rig.opens, 1);
+    expect(rig.results.single.obscured, isTrue);
+    p.at(const Duration(milliseconds: 2500));
+    await t.pump();
+    expect(c.obscured, isFalse);
+    expect(find.byKey(_view), findsOneWidget);
+    expect(find.byType(ModestBlur), findsNothing);
   });
 
-  testWidgets('a flagged later frame stops the video and obscures it', (t) async {
+  testWidgets('a flagged later frame: only the part around it is blurred', (t) async {
     final rig = Rig(scores: {5000: 0.9});
     final c = rig.controller();
     addTearDown(c.dispose);
     await t.pumpWidget(_app(c));
     await t.tap(find.byIcon(Icons.play_arrow_rounded));
     await t.pumpAndSettle();
-    expect(c.phase, ModestVideoPhase.obscured);
-    expect(c.started, isFalse);
-    expect(find.byKey(_view), findsNothing);
-    expect(find.byType(ModestBlur), findsOneWidget);
-    final p = rig.players.single;
-    expect(p.isPlaying, isFalse);
-    expect(p.disposed, isTrue);
-    expect(rig.sampler.asked, [400, 2500, 5000]); // stops at the first flag
+    expect(rig.sampler.asked, [400, 2500, 5000, 7500]);
+    expect(c.blurredSections, [const ModestVideoSection(Duration(milliseconds: 2500), Duration(milliseconds: 7500))]);
     expect(rig.results.map((r) => r.obscured), [false, true]);
-    expect(c.result!.obscured, isTrue);
+    final p = rig.players.single;
+    for (final (ms, blurred) in [(1000, false), (2300, true), (5000, true), (7600, false)]) {
+      p.at(Duration(milliseconds: ms));
+      await t.pump();
+      expect(find.byKey(_view), blurred ? findsNothing : findsOneWidget, reason: '$ms ms');
+      expect(p.isPlaying, isTrue);
+    }
+  });
+
+  testWidgets('checked from outside: the phone takes no frame, a jump into one is blurred at once', (t) async {
+    final rig = Rig(
+        checked: ValueNotifier(
+            const ModestVideoChecked.all([ModestVideoSection(Duration(seconds: 4), Duration(seconds: 6))])));
+    final c = rig.controller();
+    addTearDown(c.dispose);
+    await t.pumpWidget(_app(c));
+    await c.play();
+    await t.pumpAndSettle();
+    expect(rig.sampler.asked, isEmpty);
+    expect(find.byKey(_view), findsOneWidget);
+    final p = rig.players.single;
+    p.at(const Duration(milliseconds: 100));
+    expect(rig.starts.single.by, ModestVideoCheckedBy.outside);
+    expect(rig.starts.single.frame, isNull);
+    expect(rig.starts.single.blurred, 0.2);
+    p.slowSeek = true;
+    final jump = c.seekTo(const Duration(seconds: 5));
+    await t.pump();
+    expect(find.byKey(_view), findsNothing); // the player still says 0.1 s
+    await t.pump(const Duration(milliseconds: 60));
+    await jump;
+    expect(c.obscured, isTrue);
+    expect(rig.starts, hasLength(1));
+  });
+
+  testWidgets('checked from outside while it plays: starts with the first seconds, what is not known yet is blurred',
+      (t) async {
+    final known = ValueNotifier(const ModestVideoChecked.waiting());
+    final rig = Rig(checked: known, scores: {5000: 0.9});
+    final c = rig.controller();
+    addTearDown(c.dispose);
+    await t.pumpWidget(_app(c));
+    unawaited(c.play());
+    await t.pump(const Duration(milliseconds: 100));
+    expect(c.phase, ModestVideoPhase.loading);
+    known.value = const ModestVideoChecked.upTo(Duration(seconds: 3), []);
+    await t.pump();
+    await t.pump();
+    final p = rig.players.single;
+    expect(p.isPlaying, isTrue);
+    expect(rig.sampler.asked, isEmpty);
+    expect(c.obscured, isFalse);
+    p.at(const Duration(seconds: 3));
+    expect(c.obscured, isTrue);
+    known.value = const ModestVideoChecked.upTo(Duration(seconds: 6), []);
+    expect(c.obscured, isFalse);
+    // No more of it: the phone looks at frames itself.
+    p.at(const Duration(seconds: 7));
+    known.value = const ModestVideoChecked.unknown();
+    expect(c.obscured, isTrue);
+    await t.pumpAndSettle();
+    expect(rig.sampler.asked, [400, 2500, 5000, 7500]);
+    expect(c.obscured, isTrue); // 5 s was flagged, 7.5 s is safe again
+    p.at(const Duration(seconds: 8));
+    expect(c.obscured, isFalse);
+  });
+
+  testWidgets('no answer from outside in time: the phone checks, a late answer replaces what it found', (t) async {
+    final known = ValueNotifier(const ModestVideoChecked.waiting());
+    final rig = Rig(scores: {5000: 0.9}, checked: known);
+    final c = rig.controller();
+    addTearDown(c.dispose);
+    await t.pumpWidget(_app(c));
+    unawaited(c.play());
+    await t.pump(const Duration(milliseconds: 200));
+    expect(rig.sampler.asked, isEmpty); // waits a moment for the answer
+    await t.pumpAndSettle();
+    rig.players.single.at(const Duration(milliseconds: 100));
+    expect(rig.starts.single.by, ModestVideoCheckedBy.device);
+    expect(c.blurredSections, isNotEmpty);
+    known.value = const ModestVideoChecked.all([]);
+    expect(c.blurredSections, isEmpty);
+  });
+
+  testWidgets('no frame, and no answer from outside: failed', (t) async {
+    final known = ValueNotifier(const ModestVideoChecked.waiting());
+    final rig = Rig(failFrames: true, checked: known);
+    final c = rig.controller();
+    addTearDown(c.dispose);
+    unawaited(c.play());
+    await t.pump(const Duration(milliseconds: 400));
+    expect(c.phase, ModestVideoPhase.loading);
+    known.value = const ModestVideoChecked.unknown();
+    await t.pumpAndSettle();
+    expect(c.phase, ModestVideoPhase.failed);
+    expect(rig.failures.single.reason, ModestVideoFailReason.check);
+  });
+
+  testWidgets('a pause while it opens: it does not start, and counts as left', (t) async {
+    final known = ValueNotifier(const ModestVideoChecked.waiting());
+    final rig = Rig(checked: known);
+    final c = rig.controller();
+    addTearDown(c.dispose);
+    final done = c.play();
+    await c.pause();
+    known.value = const ModestVideoChecked.all([]);
+    await t.pumpAndSettle();
+    await done;
+    expect(rig.failures.single.reason, ModestVideoFailReason.left);
+    expect(rig.players.single.isPlaying, isFalse);
+    expect(c.started, isFalse);
+    await c.play();
+    expect(c.playing, isTrue);
   });
 
   testWidgets('a cover frame that cannot be taken fails like the video: nothing shows, play retries', (t) async {
@@ -235,6 +355,7 @@ void main() {
     await t.pumpAndSettle();
     expect(c.phase, ModestVideoPhase.failed);
     expect(c.error, isA<StateError>());
+    expect(rig.failures.single.reason, ModestVideoFailReason.check);
     expect(c.result, isNull);
     expect(rig.players.single.disposed, isTrue);
     expect(find.byKey(_view), findsNothing);
@@ -248,7 +369,7 @@ void main() {
     await t.pumpWidget(_app(c));
     await t.tap(find.byIcon(Icons.play_arrow_rounded));
     await t.pumpAndSettle();
-    expect(c.phase, ModestVideoPhase.obscured);
+    expect(c.obscured, isTrue);
     expect(c.result!.source, ModestySource.failure);
     expect(find.byKey(_view), findsNothing);
   });
@@ -275,7 +396,7 @@ void main() {
     expect(rig.sampler.asked, [400, 2500, 5000, 7500]);
   });
 
-  testWidgets('cached verdicts: safe frames are not taken again, a flagged video is not opened again', (t) async {
+  testWidgets('cached verdicts: frames are not taken again, a flagged one is blurred from the start', (t) async {
     final runtime = FakeRuntime();
     final safe = Rig(filter: fakeFilter(runtime: runtime));
     final c1 = safe.controller();
@@ -293,17 +414,16 @@ void main() {
     expect(again.opens, 1); // it still has to be streamed to play
     c2.dispose();
 
-    final bad = Rig(scores: {400: 0.9});
+    final bad = Rig(scores: {5000: 0.9});
     final c3 = bad.controller();
     await c3.play();
-    expect(c3.phase, ModestVideoPhase.obscured);
+    await t.pumpAndSettle();
     c3.dispose();
     final badAgain = Rig(filter: bad.filter);
     final c4 = badAgain.controller();
     await c4.play();
-    expect(c4.phase, ModestVideoPhase.obscured);
-    expect(badAgain.opens, 0);
-    expect(badAgain.results.single.source, ModestySource.cache);
+    expect(c4.blurredSections, hasLength(1));
+    expect(badAgain.sampler.asked, isEmpty);
     c4.dispose();
   });
 
@@ -406,6 +526,7 @@ void main() {
     await t.pumpAndSettle();
     expect(c.phase, ModestVideoPhase.failed);
     expect(c.error, isA<StateError>());
+    expect(rig.failures.single.reason, ModestVideoFailReason.open);
     expect(find.byKey(_cover), findsOneWidget);
     expect(rig.players.single.disposed, isTrue);
     rig.failOpen = null;

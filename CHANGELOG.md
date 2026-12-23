@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- `ModestVideo` blurs only the sensitive parts of a video instead of hiding all of it: playback, sound and controls go on. `ModestVideoController.obscured` is now about the current position; new `blurredSections`, and `obscured` on `ModestVideoStatus`.
+- New `ModestVideoController.checked`: the parts to blur, worked out elsewhere (for example on your server), also while the video is still being checked there. The phone then takes no frames, and the video starts as soon as the player is ready.
+- New `onStart` and `onFailure`: how long a start took, step by step, and why one did not happen. New `openTimeout`.
+- A pause while the video opens keeps it from starting.
+- Breaking: `ModestVideoPhase.obscured` is gone; `ModestySource` has the new value `given`.
+
 ## 0.3.1
 
 - Compiles for the web: `IsolateRuntime` (TensorFlow Lite through `dart:ffi`) is now a conditional export, and on the web `IsolateRuntime.start` fails with the new reason `unsupported`, which counts as permanent (no retry every 30 s). Images get the failure policy there.

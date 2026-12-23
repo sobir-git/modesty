@@ -36,6 +36,10 @@ enum ModestySource {
 
   /// The filter is switched off ([ModestyFilter.enabled]).
   disabled,
+
+  /// Decided before, outside this phone: a blurred part of a video from
+  /// `ModestVideoController.checked`.
+  given,
 }
 
 /// What to show when the model cannot score an image (the model failed to

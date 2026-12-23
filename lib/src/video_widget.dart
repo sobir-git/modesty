@@ -13,6 +13,7 @@ class ModestVideoStatus {
     required this.loading,
     required this.playing,
     required this.started,
+    required this.obscured,
     required this.muted,
     required this.position,
     required this.duration,
@@ -26,7 +27,7 @@ class ModestVideoStatus {
 
   final ModestVideoPhase phase;
 
-  /// Opening and checking the cover frame, or the player is buffering.
+  /// Opening and checking the first picture, or the player is buffering.
   final bool loading;
   final bool playing;
 
@@ -34,6 +35,9 @@ class ModestVideoStatus {
   /// before the first play, after the end and after
   /// [ModestVideoController.stop].
   final bool started;
+
+  /// The picture at this position is blurred; playback and sound go on.
+  final bool obscured;
   final bool muted;
   final Duration position;
   final Duration duration;
@@ -72,16 +76,16 @@ class ModestVideoLabels {
   final String play, pause, mute, unmute, fullscreen, retry, hidden;
 }
 
-/// A video that plays only after its frames passed the filter (see
-/// [ModestVideoController]).
+/// A video whose sensitive parts are blurred (see [ModestVideoController]).
 ///
 /// - Idle, loading, failed, and after the end: [coverBuilder] (your poster
 ///   image, checked on its own, for example a [ModestImage]) with the
 ///   controls over it. Nothing is fetched before the first tap on play.
 /// - Ready: the streamed video, muted by default, with the controls.
-/// - Obscured: [obscuredBuilder] around the cover (default: [ModestBlur]);
-///   the video is not played, or stops when a later frame is flagged. With [ModestyFilter.revealObscured] on
-///   (debug), the video plays inside [revealedBuilder] instead.
+/// - In a sensitive part: [obscuredBuilder] around the cover (default:
+///   [ModestBlur]) in place of the picture, while playback, sound and the
+///   controls go on. With [ModestyFilter.revealObscured] on (debug), the
+///   picture stays, inside [revealedBuilder].
 ///
 /// The widget does not own [controller]: two widgets may show one controller
 /// (inline and full screen), one at a time.
@@ -102,7 +106,8 @@ class ModestVideo extends StatelessWidget {
 
   final ModestVideoController controller;
 
-  /// The poster shown before playing and, obscured, when flagged.
+  /// The poster shown before playing and, obscured, in place of the sensitive
+  /// parts.
   final WidgetBuilder coverBuilder;
 
   /// How the video fills the box.
@@ -122,7 +127,7 @@ class ModestVideo extends StatelessWidget {
   /// Obscured look around the cover. Default: [ModestBlur].
   final ModestObscuredBuilder? obscuredBuilder;
 
-  /// Debug only: how a flagged video looks while
+  /// Debug only: how a sensitive part looks while
   /// [ModestyFilter.revealObscured] is on. Default: a thin red frame.
   final ModestObscuredBuilder? revealedBuilder;
 
@@ -141,6 +146,7 @@ class ModestVideo extends StatelessWidget {
             loading: c.phase == ModestVideoPhase.loading || (c.started && c.buffering),
             playing: c.playing,
             started: c.started,
+            obscured: c.started && c.obscured,
             muted: c.muted,
             position: c.position,
             duration: c.duration,
@@ -151,18 +157,20 @@ class ModestVideo extends StatelessWidget {
             seek: (d) => c.seekTo(d),
             fullscreen: onFullscreen,
           );
-          if (c.phase == ModestVideoPhase.obscured) {
-            final r = c.result!;
-            return Semantics(
+          final player = c.player;
+          final r = c.result;
+          final flagged =
+              r != null && r.obscured ? r : const ModestyResult(ModestyVerdict.obscured, ModestySource.given);
+          Widget picture;
+          if (status.obscured && !c.filter.revealObscured.value) {
+            // Never the picture itself under a blur: nothing of it is drawn.
+            picture = Semantics(
               label: labels.hidden,
               image: true,
               excludeSemantics: true,
-              child: (obscuredBuilder ?? _obscured)(context, r, coverBuilder(context)),
+              child: (obscuredBuilder ?? _obscured)(context, flagged, coverBuilder(context)),
             );
-          }
-          final player = c.player;
-          Widget picture;
-          if (c.phase == ModestVideoPhase.ready && player != null && c.started) {
+          } else if (c.phase == ModestVideoPhase.ready && player != null && c.started) {
             picture = ColoredBox(
               color: background,
               child: ClipRect(
@@ -172,8 +180,7 @@ class ModestVideo extends StatelessWidget {
                 ),
               ),
             );
-            final r = c.result;
-            if (r != null && r.obscured) picture = (revealedBuilder ?? _revealed)(context, r, picture);
+            if (status.obscured) picture = (revealedBuilder ?? _revealed)(context, flagged, picture);
           } else {
             picture = coverBuilder(context);
           }
@@ -257,8 +264,6 @@ class ModestVideoDefaultControls extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = status;
     switch (s.phase) {
-      case ModestVideoPhase.obscured:
-        return const SizedBox.shrink();
       case ModestVideoPhase.idle:
       case ModestVideoPhase.failed:
       case ModestVideoPhase.ready when !s.started:
