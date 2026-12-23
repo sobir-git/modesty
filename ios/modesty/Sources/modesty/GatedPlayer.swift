@@ -20,7 +20,10 @@ final class GatedPlayer: NSObject {
   private let player: AVPlayer
   private let item: AVPlayerItem
   private let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
-    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+    // Flutter draws a picture only from memory that the GPU can read too.
+    kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+    kCVPixelBufferMetalCompatibilityKey as String: true,
   ])
   private var link: CADisplayLink?
   private var watching: [NSKeyValueObservation] = []

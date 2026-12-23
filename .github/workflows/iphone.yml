@@ -39,4 +39,16 @@ jobs:
         run: |
           flutter create --platforms ios . > /dev/null
           rm -f test/widget_test.dart
-          flutter test integration_test -d "$SIM"
+          mkdir -p /tmp/shots
+          (while true; do xcrun simctl io "$SIM" screenshot --type=jpeg "/tmp/shots/$(date +%H%M%S).jpg" > /dev/null 2>&1; sleep 2; done) &
+          shots=$!
+          flutter test integration_test -d "$SIM" || code=$?
+          kill $shots
+          ls -t /tmp/shots | tail -n +60 | (cd /tmp/shots && xargs rm -f)
+          exit ${code:-0}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: screenshots
+          path: /tmp/shots
+          retention-days: 3
