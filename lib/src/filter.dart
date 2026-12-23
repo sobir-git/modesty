@@ -37,9 +37,8 @@ enum ModestySource {
   /// The filter is switched off ([ModestyFilter.enabled]).
   disabled,
 
-  /// Decided before, outside this phone: a blurred part of a video from
-  /// `ModestVideoController.checked`.
-  given,
+  /// A place in a video that is not checked yet (after a jump).
+  unchecked,
 }
 
 /// What to show when the model cannot score an image (the model failed to
@@ -249,7 +248,10 @@ class ModestyFilter {
   /// Requests for the same key share one check. [cancel] (a future that
   /// completes when the caller no longer needs the answer) lets queued work
   /// be skipped; the returned future then completes with null.
-  Future<ModestyResult?> check(String url, {Uint8List? bytes, Future<void>? cancel}) async {
+  ///
+  /// [remember] false keeps the score out of the cache: for the many frames
+  /// of a video.
+  Future<ModestyResult?> check(String url, {Uint8List? bytes, Future<void>? cancel, bool remember = true}) async {
     if (!enabled) return const ModestyResult(ModestyVerdict.safe, ModestySource.disabled);
     await _loadCache();
     final key = keyOf(url);
@@ -258,7 +260,7 @@ class ModestyFilter {
       _emit(ModestyEvent(ModestyEventType.cacheHit, key: key, result: known));
       return known;
     }
-    final job = _jobs[key] ??= _Job(key, url, bytes)..start(this);
+    final job = _jobs[key] ??= _Job(key, url, bytes, remember)..start(this);
     job.waiters++;
     _fetchSlots.bump(job);
     _decodeSlots.bump(job);
@@ -310,7 +312,7 @@ class ModestyFilter {
           if (e.reason == 'timeout' || e.reason == 'closed') _dropRuntime(e.reason);
           return _fail(job.key, e.reason, e.message, remember: const Duration(seconds: 30));
         }
-        cache.remember(job.key, variantKeyOf(job.key), s.score);
+        if (job.remember) cache.remember(job.key, variantKeyOf(job.key), s.score);
         final result = _fromScore(s.score, ModestySource.model);
         _emit(ModestyEvent(ModestyEventType.scored,
             key: job.key,
@@ -401,9 +403,10 @@ String _identity(String url) => url;
 String? _none(String key) => null;
 
 class _Job {
-  _Job(this.key, this.url, this.bytes);
+  _Job(this.key, this.url, this.bytes, this.remember);
   final String key, url;
   final Uint8List? bytes;
+  final bool remember;
   final done = Completer<ModestyResult?>();
   int waiters = 0;
   int order = 0;

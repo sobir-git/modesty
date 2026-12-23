@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0
+
+- `ModestVideo` checks the whole video on the phone: it starts as soon as the first frame is checked, and the rest is checked while it plays, ahead of the picture (4 frames a second on Android, 1 on iOS). Before, only four frames were checked.
+- New Android frame reader (`MediaCodec`, decoded once and in order); the package is now an Android plugin. `ModestFrameReader` and `frameReader` replace `ModestFrameSampler` and `sampler`.
+- New `shareDownload`: one download for the player and the check. New `prepare()`, `checks` and `ModestVideoChecks`.
+- `prepare(download: true)` downloads and checks the first second before play (`ModestVideoCheckedBy.ahead`).
+- Play is asked for as soon as the first frame is checked, also while the player still opens. A `ModestVideoPlayer` of your own must accept `play`, `pause`, `setVolume` and `setLooping` before `initialize` is done.
+- A jump to a place that is not checked yet is blurred until its frame is.
+- `ModestyFilter.check(remember: false)` keeps a verdict out of the cache.
+- Breaking: `checked`, `ModestVideoChecked`, `ModestVideoSection`, `blurredSections`, `frames`, `coverAt`, `ModestVideoStart.blurred` and `ModestVideoCheckedBy.outside` are gone; `frameKey` is now the first frame's key; `ModestySource.given` is now `unchecked`.
+
 ## 0.4.0
 
 - `ModestVideo` blurs only the sensitive parts of a video instead of hiding all of it: playback, sound and controls go on. `ModestVideoController.obscured` is now about the current position; new `blurredSections`, and `obscured` on `ModestVideoStatus`.

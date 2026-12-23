@@ -1,0 +1,18 @@
+group = "io.github.sobirgit.modesty"
+version = "1.0"
+
+apply plugin: "com.android.library"
+
+android {
+    namespace = "io.github.sobirgit.modesty"
+    compileSdk = 36
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        minSdk = 24
+    }
+}

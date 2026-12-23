@@ -58,8 +58,8 @@ class _VideoDemoState extends State<VideoDemo> {
             ),
             const SizedBox(height: 12),
             const Text('Nothing is fetched until you tap play. Then the video streams and plays muted '
-                'once its cover frame is checked on the device; three more frames are checked while it plays, '
-                'and a flagged one stops it.'),
+                'as soon as its first frame is checked on the device; the rest is checked while it plays, '
+                'and only the sensitive parts are blurred.'),
           ],
         ),
       );

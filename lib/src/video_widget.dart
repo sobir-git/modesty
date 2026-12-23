@@ -160,7 +160,7 @@ class ModestVideo extends StatelessWidget {
           final player = c.player;
           final r = c.result;
           final flagged =
-              r != null && r.obscured ? r : const ModestyResult(ModestyVerdict.obscured, ModestySource.given);
+              r != null && r.obscured ? r : const ModestyResult(ModestyVerdict.obscured, ModestySource.unchecked);
           Widget picture;
           if (status.obscured && !c.filter.revealObscured.value) {
             // Never the picture itself under a blur: nothing of it is drawn.

@@ -117,30 +117,34 @@ ModestVideo(
 ```
 
 - **Nothing is fetched before play.** The widget shows your cover with a play button. The first `play()` (a tap, or your own call) opens the video.
-- **Only the sensitive parts are blurred.** During them the cover is shown through `obscuredBuilder` (default `ModestBlur`) in place of the picture; playback, sound and controls go on, and the picture comes back afterwards. `controller.obscured` says whether the current position is blurred, `controller.blurredSections` lists the parts.
-- **Fastest: decide on your server.** Check a video once with the same model (see "Use without Flutter"; 4 frames a second worked well) and give the answer to the controller as a `ValueListenable<ModestVideoChecked>`. The phone then takes no frames, and playback starts as soon as the player is ready:
-
-  ```dart
-  final checked = ValueNotifier(const ModestVideoChecked.waiting());   // ask your server when the page opens
-  final video = ModestVideoController(url: product.videoUrl, checked: checked);
-
-  checked.value = const ModestVideoChecked.upTo(Duration(seconds: 3), []);   // enough to start; the rest stays blurred until known
-  checked.value = const ModestVideoChecked.all([ModestVideoSection(Duration(seconds: 12), Duration(seconds: 14))]);
-  checked.value = const ModestVideoChecked.unknown();                        // no answer: the phone checks
-  ```
-
-  After 300 ms without an answer (`checkedGrace`) the phone starts to check by itself; whichever answers first starts the video. A later answer replaces what the phone found.
-- **Otherwise the phone checks, the cover frame first.** The player streams the video while the cover frame is taken straight from the URL (`PlatformFrameSampler`, through [`get_thumbnail_video`](https://pub.dev/packages/get_thumbnail_video): Android MediaMetadataRetriever, iOS AVAssetImageGenerator, with range requests) and checked on the device. Nothing shows before that. This opens the video a second time, which delays the start.
-- **Frames:** `frames` are shares of the duration, by default `[0, 0.25, 0.5, 0.75]`. The smallest is the cover frame; share 0 is taken at `ModestVideoController.coverAt` (0.4 s) so it is not a black fade-in. The others are checked while the video plays, one after another. Around a flagged frame, the part from the last safe frame before it to the first safe frame after it is blurred (to the end while no later frame is known to be safe). Sensitive moments between the sampled frames are missed: use `checked` when that matters.
-- **Frames that fail.** A cover frame that cannot be taken (slow or broken network, `PlatformFrameSampler.timeout`, 30 s) fails like the video itself: nothing shows, the phase is `failed` and `play()` tries again; a later one is skipped. A frame that is taken but cannot be decoded gets the filter's failure policy (`obscure` by default). Each frame's score is cached under `controller.frameKey(share)` (`'<url>#frame=25'`). `onResult` gets the cover frame's result, and that of each later frame that is flagged. With `revealObscured` on (debug), sensitive parts play inside `revealedBuilder`.
+- **Everything is checked on the phone**, like the images.
+- **It starts as soon as its first frame is checked.** The player opens the stream while the first frame is decoded and checked; nothing shows before that. The rest is checked while the video plays, 4 frames a second and up to 10 seconds ahead of the picture.
+- **Only the sensitive parts are blurred.** During them the cover is shown through `obscuredBuilder` (default `ModestBlur`) in place of the picture; playback, sound and controls go on, and the picture comes back afterwards. `controller.obscured` says whether the current position is blurred. After a jump to a place that is not checked yet, the picture is blurred until its frame is.
+- **A phone that is too slow** plays on with the last verdict and checks what it still can in time. `controller.checks` counts the frames, the sensitive ones, and how long the picture was ahead of the check. Something sensitive that shows for less than the time between two frames can be missed.
+- **Frames** come from `PlatformFrameReader`. On Android the package decodes the video itself, once and in order (`MediaCodec`). On iOS, and for a video this decoder cannot read, single frames are taken through [`get_thumbnail_video`](https://pub.dev/packages/get_thumbnail_video), one per second. Pass `frameReader` to use your own.
+- **One download instead of two:** with `shareDownload: true` the video is downloaded once and handed to the player and the check at `http://127.0.0.1`. On Android the app must allow cleartext traffic to that address, see Setup. When that address cannot be reached, both read the URL directly.
+- **`controller.prepare()`** sends a HEAD request when the page opens: a server of your own can get the video ready, and the connection is kept for `shareDownload`. No video is downloaded. **`prepare(download: true)`** (with `shareDownload`) also downloads the first 384 KB and checks the first second, once the server has answered 200, so that play starts almost at once: 0.55 s instead of 1.0 s on a Redmi Note 14 over Wi-Fi, 0.1 s from the server. It costs data for videos that are never played, so ask yourself whether your users pay for it.
+- **Frames that fail.** A first frame that cannot be taken (slow or broken network, `openTimeout`) fails like the video itself: nothing shows, the phase is `failed` and `play()` tries again; a later one is tried again while the video plays. A frame that is taken but cannot be decoded gets the filter's failure policy (`obscure` by default). The first frame's score is cached under `controller.frameKey` (`'<url>#frame=first'`), those of the others only while the controller lives. `onResult` gets the first frame's result, and that of the first sensitive frame. With `revealObscured` on (debug), sensitive parts play inside `revealedBuilder`.
 - **Measure it.** `onStart` reports how long a start took until the picture moved, with the time until the stream was open, the frame was taken and the check was done. `onFailure` reports a start that did not happen: `open`, `check` or `left` (paused, stopped or disposed before the picture moved), and how long was waited.
 - **A browser-like User-Agent** is sent unless `httpHeaders` has one: some CDNs refuse requests without it.
 - **Muted by default** (`muted: false` to start with sound). **At the end it returns to the cover** (`started` turns false) and the next `play()` starts from the beginning; pass `looping: true` to loop instead. `controller.toggleMute()`, `pause()`, `play()`, `stop()` (back to the cover), `seekTo()`; `phase` (`idle`, `loading`, `ready`, `failed`), `started`, `obscured`, `playing`, `muted`, `position`, `duration`, `result`, `error`. A video that cannot be opened goes to `failed`; `play()` tries again.
 - **One controller, two places.** The caller owns the controller, so the same playback can be shown inline and full screen (one at a time), and paused from outside, for example when a gallery page scrolls away.
 - **Your controls.** `controlsBuilder` gets a `ModestVideoStatus` (phase, loading, playing, started, obscured, muted, position, duration, progress, result, error, and `togglePlay`, `toggleMute`, `seek`, `fullscreen`) and draws everything over the cover or the video; `loadingBuilder` draws the waiting state. The defaults are plain Material controls and a spinner. Words for screen readers come from `labels` (`ModestVideoLabels`).
-- **Testing:** pass `sampler` and `playerFactory` to the controller (see `test/video_test.dart`).
+- **Testing:** pass `frameReader` and `playerFactory` to the controller (see `test/video_test.dart`).
 
 Setup: Android needs `android.permission.INTERNET` in the app's manifest (an app that loads network images has it already); plain `http://` video URLs also need cleartext traffic allowed (Android network security config, iOS App Transport Security). `video_player` needs Android minSdk 24 and iOS 13.
+
+For `shareDownload` on Android, allow cleartext traffic to the phone itself only. In `android/app/src/main/res/xml/network_security_config.xml`:
+
+```xml
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>
+```
+
+and in the manifest `<application android:networkSecurityConfig="@xml/network_security_config" ...>`.
 
 ## What it detects, and its limits
 
@@ -149,7 +153,7 @@ Setup: Android needs `android.permission.INTERNET` in the app's manifest (an app
 - **The score is not a probability.** It ranks images. The threshold was chosen to catch most revealing photos, and that has a cost: some harmless photos are blurred too (skin-coloured products, close-ups, fitness wear). See [MODEL_CARD.md](MODEL_CARD.md) for measured rates.
 - **It makes mistakes in both directions.** Some revealing photos pass. Do not use it as the only safeguard where a miss is unacceptable.
 - **Whole image, 160 px.** The model sees the whole picture shrunk to 160×160. Small details in large collages or very tall description images can be missed.
-- **Animated images:** only the first frame is checked. **Video:** use `ModestVideo`, which blurs the sensitive parts it knows of; by itself it checks only a few sampled frames.
+- **Animated images:** only the first frame is checked. **Video:** use `ModestVideo`, which checks frames while it plays (4 a second on Android, 1 a second on iOS): something shorter can be missed.
 
 ## Use without Flutter
 
