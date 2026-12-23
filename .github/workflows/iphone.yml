@@ -2,8 +2,6 @@
 name: iPhone
 on:
   workflow_dispatch:
-  push:
-    paths: ['ios/**', 'lib/src/video*', 'example/integration_test/**', 'pubspec.yaml', '.github/workflows/iphone.yml']
 permissions:
   contents: read
 concurrency:
