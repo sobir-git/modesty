@@ -54,7 +54,7 @@ void main() {
   }, timeout: const Timeout(Duration(seconds: 20)));
 
   // Here because it needs a real HTTP client, which widget tests do not have.
-  test('prepare with download: the first second is there and checked before play', () async {
+  test('prepare with download: the first picture is there and checked before play', () async {
     final asked = <String>[];
     var ready = false;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -77,16 +77,27 @@ void main() {
     addTearDown(c.dispose);
     await c.prepare(download: true);
     while (asked.length < 3) {
-      await Future<void>.delayed(const Duration(milliseconds: 5)); // the fake reader does not wait for the download
+      await Future<void>.delayed(const Duration(milliseconds: 5)); // the fake player does not wait for the download
     }
     expect(asked.take(3), ['HEAD null', 'HEAD null', 'GET bytes=0-${ModestVideoController.aheadBytes - 1}']);
-    expect(rig.asked, [0, 250, 500, 750, 1000]);
-    expect((c.phase, rig.opens, rig.results.length), (ModestVideoPhase.idle, 0, 0));
-    await c.play();
     final p = rig.players.single;
-    expect(p.isPlaying, isTrue);
-    expect(rig.results, hasLength(1));
-    p.at(const Duration(milliseconds: 100));
-    expect(rig.starts.single.by, ModestVideoCheckedBy.ahead);
+    expect(p.url, startsWith('http://127.0.0.1'));
+    expect(p.decided, [(0, true)]);
+    expect(p.isPlaying, isFalse);
+    expect((c.phase, rig.results.length), (ModestVideoPhase.idle, 0));
+
+    // Another product's page: only one video stays open.
+    final rig2 = Rig();
+    final c2 = rig2.controller(url: 'http://127.0.0.1:${server.port}/w.mp4', shareDownload: true);
+    addTearDown(c2.dispose);
+    await c2.prepare(download: true);
+    expect(p.disposed, isTrue);
+
+    await c2.play();
+    final p2 = rig2.players.single;
+    expect(p2.isPlaying, isTrue);
+    expect(rig2.results, hasLength(1));
+    p2.at(100);
+    expect(rig2.starts.single.prepared, isTrue);
   });
 }

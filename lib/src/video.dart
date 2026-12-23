@@ -1,53 +1,37 @@
 import 'dart:async';
-import 'dart:collection';
-import 'dart:io';
 
-import 'package:flutter/widgets.dart';
-import 'package:video_player/video_player.dart';
+import 'package:flutter/foundation.dart';
 
 import 'filter.dart';
 import 'video_feed.dart';
-import 'video_frames.dart';
+import 'video_player.dart';
 
 /// Where a [ModestVideoController] is.
 enum ModestVideoPhase {
-  /// Nothing fetched yet: the cover is shown with a play affordance.
+  /// Not played yet: the cover is shown with a play affordance.
   idle,
 
-  /// Opening the stream and learning whether the first picture may show. The
-  /// cover stays.
+  /// Opening the video and checking its first picture. The cover stays.
   loading,
 
   /// The video can play. Parts of it may be blurred
   /// ([ModestVideoController.obscured]).
   ready,
 
-  /// The video could not be opened. [ModestVideoController.play] tries again.
+  /// The video could not be opened, or broke. [ModestVideoController.play]
+  /// tries again.
   failed,
 }
 
-/// Who said that the first picture may show (or must be blurred).
-enum ModestVideoCheckedBy {
-  /// A frame taken and checked on the phone.
-  device,
-
-  /// A frame checked on the phone in an earlier visit.
-  cache,
-
-  /// Its first frames were checked before play ([ModestVideoController.prepare]
-  /// with `download`).
-  ahead,
-}
-
 /// How long one start took, from [ModestVideoController.play] until the
-/// picture moved. The parts overlap: opening and checking run together.
+/// picture moved.
 @immutable
 class ModestVideoStart {
   const ModestVideoStart({
     required this.total,
     required this.opened,
     required this.checked,
-    required this.by,
+    required this.prepared,
     this.frame,
   });
 
@@ -58,12 +42,15 @@ class ModestVideoStart {
   /// Until the player had opened the stream.
   final Duration opened;
 
+  /// Until the first picture was there to check; null when that was before
+  /// play.
+  final Duration? frame;
+
   /// Until it was known whether the first picture may show.
   final Duration checked;
 
-  /// Until the phone had taken its frame; null when it took none.
-  final Duration? frame;
-  final ModestVideoCheckedBy by;
+  /// [ModestVideoController.prepare] had the first picture ready before play.
+  final bool prepared;
 }
 
 /// How checking a video went so far ([ModestVideoController.checks]).
@@ -74,8 +61,8 @@ class ModestVideoChecks {
   /// Frames checked, and how many of them are sensitive.
   final int frames, flagged;
 
-  /// How long the picture played on the verdict of an older frame, because
-  /// the phone was too slow to check in time.
+  /// How long the picture stood still for the model: the part of every check
+  /// (after the first one) that took longer than [ModestVideoController.quick].
   final Duration late;
 }
 
@@ -84,7 +71,7 @@ enum ModestVideoFailReason {
   /// The player could not open the video.
   open,
 
-  /// The stream opened, but no frame could be taken to check.
+  /// The video opened, but no picture of it could be checked.
   check,
 
   /// Paused, stopped or disposed before the picture moved.
@@ -105,94 +92,18 @@ class ModestVideoFailure {
   final Object? error;
 }
 
-/// The player a [ModestVideoController] drives. The default wraps
-/// `video_player`; tests pass a fake.
-///
-/// [setLooping], [setVolume], [play] and [pause] may be called before
-/// [initialize] is done, and count from then on: so no time is lost between
-/// ready and playing.
-abstract class ModestVideoPlayer implements Listenable {
-  Future<void> initialize();
-  Duration get duration;
-  Duration get position;
-  bool get isPlaying;
-  bool get isBuffering;
-
-  /// Width / height of the picture (1 when unknown).
-  double get aspectRatio;
-  Future<void> play();
-  Future<void> pause();
-  Future<void> seekTo(Duration position);
-  Future<void> setVolume(double volume);
-  Future<void> setLooping(bool looping);
-
-  /// The picture. Several widgets may show it (inline and full screen), but
-  /// only one at a time.
-  Widget buildView(BuildContext context);
-  Future<void> dispose();
-}
-
-/// Opens a player on [url] (streamed, with [headers]).
-typedef ModestVideoPlayerFactory = ModestVideoPlayer Function(String url, Map<String, String> headers);
-
-/// A browser-like User-Agent: some video CDNs refuse requests without one.
-const modestVideoUserAgent =
-    'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
-
-/// `video_player`, streaming [url] (a local path or `file://` URL plays the
-/// file).
-class VideoPlayerModestPlayer implements ModestVideoPlayer {
-  VideoPlayerModestPlayer(String url, Map<String, String> headers)
-      : _c = url.startsWith('/') || url.startsWith('file://')
-            ? VideoPlayerController.file(File(url.startsWith('file://') ? Uri.parse(url).toFilePath() : url))
-            : VideoPlayerController.networkUrl(Uri.parse(url), httpHeaders: headers);
-  final VideoPlayerController _c;
-
-  @override
-  void addListener(VoidCallback listener) => _c.addListener(listener);
-  @override
-  void removeListener(VoidCallback listener) => _c.removeListener(listener);
-  @override
-  Future<void> initialize() => _c.initialize();
-  @override
-  Duration get duration => _c.value.duration;
-  @override
-  Duration get position => _c.value.position;
-  @override
-  bool get isPlaying => _c.value.isPlaying;
-  @override
-  bool get isBuffering => _c.value.isBuffering;
-  @override
-  double get aspectRatio => _c.value.isInitialized ? _c.value.aspectRatio : 1;
-  @override
-  Future<void> play() => _c.play();
-  @override
-  Future<void> pause() => _c.pause();
-  @override
-  Future<void> seekTo(Duration position) => _c.seekTo(position);
-  @override
-  Future<void> setVolume(double volume) => _c.setVolume(volume);
-  @override
-  Future<void> setLooping(bool looping) => _c.setLooping(looping);
-  @override
-  Widget buildView(BuildContext context) => VideoPlayer(_c);
-  @override
-  Future<void> dispose() => _c.dispose();
-}
-
 /// One video's state: which parts of it to blur, and the player. Owned by the
 /// caller (create it in `initState`, dispose it in `dispose`) so the same
 /// playback can be shown inline and full screen, and paused from outside
 /// (for example when a gallery page scrolls away).
 ///
-/// Everything is checked on the phone with [filter]. [play] opens the video
-/// and checks its first frame; the picture moves as soon as that is done. The
-/// rest is checked while it plays, about 4 frames a second and up to
-/// [checkAhead] ahead of the picture.
+/// Every picture is approved before it shows: four times in a second of video
+/// the player holds one frame back, and [filter] checks it on the phone. The
+/// picture moves as soon as the first one is checked.
 ///
 /// Only the sensitive parts are blurred ([obscured]): playback and sound go
-/// on, and the picture comes back after them. After a jump to a place that is
-/// not checked yet, the picture is blurred until its frame is.
+/// on, and the picture comes back after them. On a phone that is slow to
+/// check, the last approved picture stands still for that moment.
 class ModestVideoController extends ChangeNotifier {
   ModestVideoController({
     required this.url,
@@ -205,7 +116,6 @@ class ModestVideoController extends ChangeNotifier {
     this.onResult,
     this.onStart,
     this.onFailure,
-    ModestFrameReaderFactory? frameReader,
     ModestVideoPlayerFactory? playerFactory,
   })  : httpHeaders = {
           if (!(httpHeaders?.keys.any((k) => k.toLowerCase() == 'user-agent') ?? false))
@@ -214,8 +124,7 @@ class ModestVideoController extends ChangeNotifier {
         },
         _filter = filter,
         _muted = muted,
-        _newReader = frameReader ?? PlatformFrameReader.new,
-        _newPlayer = playerFactory ?? VideoPlayerModestPlayer.new;
+        _newPlayer = playerFactory;
 
   final String url;
 
@@ -227,9 +136,10 @@ class ModestVideoController extends ChangeNotifier {
   /// video returns to its cover at the end ([started] turns false).
   final bool looping;
 
-  /// Downloads the video once, for the player and for the check, and hands it
-  /// to both at `http://127.0.0.1`. When false each of them downloads it. On
-  /// Android the app must allow cleartext traffic to 127.0.0.1 (README).
+  /// The package downloads the video and hands it to the player at
+  /// `http://127.0.0.1`: then a second play needs no second download, and
+  /// [prepare] can download the start of it. When false the player downloads
+  /// it. The app must allow cleartext traffic to 127.0.0.1 (README).
   final bool shareDownload;
 
   /// An opening or a first check that takes longer counts as failed.
@@ -245,22 +155,16 @@ class ModestVideoController extends ChangeNotifier {
   /// A start ended before the picture moved.
   final ValueChanged<ModestVideoFailure>? onFailure;
 
-  /// How far ahead of the picture frames are checked.
-  static const checkAhead = Duration(seconds: 10);
+  /// The player works a little ahead of the screen, so a check up to about
+  /// this long is not seen.
+  static const quick = Duration(milliseconds: 100);
 
-  /// A blurred part starts this much early: the player reports its position
-  /// only about ten times a second.
-  static const _lead = Duration(milliseconds: 250);
-
-  /// Between two sensitive frames this close, the picture does not come back.
-  static const _join = Duration(milliseconds: 1250);
-
-  /// A verdict from before a jump still counts for this long after its frame.
-  static const _hold = Duration(milliseconds: 1100);
+  /// After a sensitive frame the picture comes back with the second safe one:
+  /// otherwise it would flash between two sensitive moments.
+  static const _calm = 2;
 
   final ModestyFilter? _filter;
-  final ModestFrameReaderFactory _newReader;
-  final ModestVideoPlayerFactory _newPlayer;
+  final ModestVideoPlayerFactory? _newPlayer;
 
   ModestyFilter get filter => _filter ?? ModestyFilter.shared;
 
@@ -280,7 +184,7 @@ class ModestVideoController extends ChangeNotifier {
   ModestVideoPlayer? _player;
 
   /// The player, while [phase] is [ModestVideoPhase.ready].
-  ModestVideoPlayer? get player => _player;
+  ModestVideoPlayer? get player => _phase == ModestVideoPhase.ready ? _player : null;
 
   bool _muted;
   bool get muted => _muted;
@@ -290,68 +194,34 @@ class ModestVideoController extends ChangeNotifier {
   /// Playing or paused part-way: the picture (blurred or not) shows instead
   /// of the cover. False before the first play, after [stop] and after the
   /// end.
-  bool get started => _started && _player != null;
-  bool get playing => _player?.isPlaying ?? false;
-  bool get buffering => _player?.isBuffering ?? false;
-  Duration get position => _player?.position ?? Duration.zero;
-  Duration get duration => _player?.duration ?? Duration.zero;
-  double get aspectRatio => _player?.aspectRatio ?? 1;
+  bool get started => _started && player != null;
+  bool get playing => player?.isPlaying ?? false;
+  bool get buffering => player?.isBuffering ?? false;
+  Duration get position => player?.position ?? Duration.zero;
+  Duration get duration => player?.duration ?? Duration.zero;
+  double get aspectRatio => player?.aspectRatio ?? 1;
 
-  /// The checked frames: sensitive or not, by their time.
-  final _seen = SplayTreeMap<Duration, bool>();
+  bool _obscured = false;
 
-  /// Checked without a gap from here on (since the last jump).
-  Duration _from = Duration.zero;
-  Duration? _seeking;
+  /// The video is at a sensitive part. With the filter's debug reveal on,
+  /// [ModestVideo] shows it marked instead of blurred.
+  bool get obscured => _obscured;
+
+  int _frames = 0, _flagged = 0, _safeRun = 0, _jumps = 0;
   Duration _late = Duration.zero;
+  ModestVideoChecks get checks => ModestVideoChecks(frames: _frames, flagged: _flagged, late: _late);
 
-  ModestVideoChecks get checks =>
-      ModestVideoChecks(frames: _seen.length, flagged: _seen.values.where((v) => v).length, late: _late);
-
-  /// The picture at the current position is blurred. With the filter's debug
-  /// reveal on, [ModestVideo] shows it marked instead.
-  bool get obscured => _hides(position) || (_seeking != null && _hides(_seeking!));
-
-  Duration? _before(Duration p) => _seen.containsKey(p) ? p : _seen.lastKeyBefore(p);
-
-  /// The frame whose verdict counts at [p]; null when that place is not
-  /// checked yet.
-  Duration? _frameFor(Duration p) {
-    final at = _before(p);
-    return at != null && (at >= _from || p - at <= _hold) ? at : null;
-  }
-
-  bool _hides(Duration p) {
-    final at = _frameFor(p);
-    if (at == null || _seen[at]!) return true;
-    Duration? next = _seen.firstKeyAfter(p);
-    while (next != null && !_seen[next]! && next - p <= _join) {
-      next = _seen.firstKeyAfter(next);
-    }
-    if (next == null || !_seen[next]!) return false;
-    if (next - p <= _lead) return true;
-    Duration? last = at;
-    while (last != null && !_seen[last]! && next - last <= _join) {
-      last = _seen.lastKeyBefore(last);
-    }
-    return last != null && _seen[last]! && next - last <= _join;
-  }
-
-  /// The player while it opens.
-  ModestVideoPlayer? _opening;
-
-  /// The check of the first frame, from [prepare] or from play.
-  Future<void>? _first;
+  /// Verdicts by place, for a part that plays again.
+  final _seen = <Duration, ModestyResult>{};
 
   bool _disposed = false;
   final _gone = Completer<void>();
-  Future<void>? _loading;
   VideoFeed? _feed;
-  ModestFrameReader? _reader;
-  String _source = '';
-  Map<String, String> _sourceHeaders = const {};
-  bool _checking = false;
-  Completer<void> _poke = Completer<void>();
+
+  /// The video opens (for play, or in [prepare]); done when its first picture
+  /// is there.
+  Future<void>? _opening;
+  Completer<void>? _first;
 
   /// Somebody still wants it to play: a pause while it opens keeps it from
   /// starting.
@@ -359,55 +229,52 @@ class ModestVideoController extends ChangeNotifier {
 
   // The start being measured, from play until the picture moves.
   Stopwatch? _wait;
+  Future<void>? _loading;
   Duration? _openedAt, _frameAt, _checkedAt;
-  ModestVideoCheckedBy _by = ModestVideoCheckedBy.device;
+  bool _prepared = false;
 
   Duration get _now => _wait?.elapsed ?? Duration.zero;
 
-  /// The cache key of the first frame. The verdicts of the others are kept
-  /// only while this controller lives.
-  String get frameKey => '$url#frame=first';
-
   /// How much [prepare] downloads: the first second of most product videos.
   static const aheadBytes = 384 << 10;
+
+  /// The one video that [prepare] keeps open: each holds one of the phone's
+  /// few decoders.
+  static ModestVideoController? _ahead;
 
   /// Call it when the page with the video opens. It tells the video's server
   /// that it may be played soon (a HEAD request), so that it can get ready,
   /// and keeps the connection for [shareDownload].
   ///
   /// With [download] (and [shareDownload]) it also downloads the start of the
-  /// video ([aheadBytes]) and checks its first second, once the server has
-  /// answered 200: play then waits for almost nothing. This costs the person
-  /// data for a video they may not play.
+  /// video ([aheadBytes]) once the server has answered 200, and opens the
+  /// player on it: play then waits for almost nothing. This costs the person
+  /// data for a video they may not play. Only the video prepared last stays
+  /// open.
   Future<void> prepare({bool download = false}) async {
-    unawaited(PlatformFrameReader.warmUp());
+    if (_newPlayer == null) PlatformModestPlayer.warmUp();
     for (var i = 0;; i++) {
-      final ready = await VideoFeed.prepare(Uri.parse(url), httpHeaders);
+      final there = await VideoFeed.prepare(Uri.parse(url), httpHeaders);
       if (_disposed || _phase != ModestVideoPhase.idle || !download || !shareDownload) return;
-      if (ready) break;
+      if (there) break;
       if (i == 2) return;
       await Future.any([_gone.future, Future<void>.delayed(const Duration(milliseconds: 1500))]);
       if (_disposed || _phase != ModestVideoPhase.idle) return;
     }
-    final feed = _feed = VideoFeed(Uri.parse(url), httpHeaders, limit: aheadBytes);
+    final before = _ahead;
+    _ahead = this;
+    if (before != null && before != this) before._forget();
     try {
-      _source = await feed.start();
-      _sourceHeaders = const {};
-      await (_first ??= _checkFirst());
-      for (var at = PlatformFrameReader.decoderStep;
-          at <= const Duration(seconds: 1) && _phase == ModestVideoPhase.idle && !_disposed;
-          at += PlatformFrameReader.decoderStep) {
-        if (!await _checkFrame(at)) break;
-      }
-      // The decoder is free until play.
-      if (_phase == ModestVideoPhase.idle) await _closeReader();
+      await (_opening ??= _open(limit: aheadBytes));
     } catch (_) {
-      // Play does it again.
-      if (_phase == ModestVideoPhase.idle && !_disposed) {
-        _first = null;
-        await _closeSource();
-      }
+      // Play does it again, unless it is waiting for this one: then it tells.
+      if (_phase == ModestVideoPhase.idle && !_disposed) await _close();
     }
+  }
+
+  /// Another video was prepared after this one.
+  void _forget() {
+    if (_phase == ModestVideoPhase.idle) unawaited(_close());
   }
 
   /// Plays: the first call opens and checks the video, later calls resume
@@ -421,6 +288,7 @@ class ModestVideoController extends ChangeNotifier {
         await _player?.play();
       case ModestVideoPhase.loading:
         _wait ??= Stopwatch()..start();
+        unawaited(_player?.play());
         await _loading;
       case ModestVideoPhase.idle:
       case ModestVideoPhase.failed:
@@ -430,7 +298,7 @@ class ModestVideoController extends ChangeNotifier {
 
   Future<void> pause() async {
     _leave();
-    await (_player ?? _opening)?.pause();
+    await _player?.pause();
   }
 
   Future<void> togglePlay() => playing ? pause() : play();
@@ -439,36 +307,35 @@ class ModestVideoController extends ChangeNotifier {
   /// beginning.
   Future<void> stop() async {
     _leave();
-    await _opening?.pause();
     final p = _player;
     _started = false;
     _notify();
-    if (p == null) return;
-    await p.pause();
-    await p.seekTo(Duration.zero);
+    await p?.pause();
+    if (_phase == ModestVideoPhase.ready) {
+      _jumped();
+      await p?.seekTo(Duration.zero);
+    }
   }
 
   Future<void> setMuted(bool muted) async {
     _muted = muted;
     _notify();
-    await (_player ?? _opening)?.setVolume(muted ? 0 : 1);
+    await _player?.setVolume(muted ? 0 : 1);
   }
 
   Future<void> toggleMute() => setMuted(!_muted);
 
+  /// What shows now stays until the picture at [position] is checked.
   Future<void> seekTo(Duration position) async {
-    // Blurred from the moment of the jump, not from the player's next report.
-    _seeking = position;
-    _from = position;
-    _wake();
-    _notify();
-    try {
-      await _player?.seekTo(position);
-    } finally {
-      if (_seeking == position) _seeking = null;
-      _wake();
-      _notify();
-    }
+    _jumped();
+    await player?.seekTo(position);
+  }
+
+  /// A verdict that is still on its way is about the old place, and one safe
+  /// frame at the new one is enough.
+  void _jumped() {
+    _jumps++;
+    _safeRun = _calm - 1;
   }
 
   void _leave() {
@@ -488,227 +355,162 @@ class ModestVideoController extends ChangeNotifier {
     _error = null;
     _wait = Stopwatch()..start();
     _set(ModestVideoPhase.loading);
-    ModestVideoPlayer? player;
+    // Opened in [prepare], but broken since: a server does not wait for ever.
+    if (_player?.error != null) await _close();
+    if (_disposed) return;
+    _prepared = _first?.isCompleted ?? false;
+    _feed?.open();
+    unawaited(_player?.play());
     try {
-      player = await _open(shared: shareDownload);
+      await (_opening ??= _open()).timeout(openTimeout);
     } catch (e) {
-      if (_disposed) return;
-      _error = e;
-      _fail(_openedAt == null ? ModestVideoFailReason.open : ModestVideoFailReason.check, e);
-      _set(ModestVideoPhase.failed);
+      if (!_disposed) await _broke(e);
       return;
     }
-    if (_disposed) {
-      await player.dispose();
-      return;
-    }
-    _player = player..addListener(_onPlayer);
-    _wasPlaying = player.isPlaying;
-    _opening = null;
+    if (_disposed) return;
     _started = _wanted;
     _set(ModestVideoPhase.ready);
-    if (!_told) _tell(_result!);
-    unawaited(_checkOn());
-    if (_wanted && !player.isPlaying) await player.play();
+    if (_result != null) onResult?.call(_result!);
+    _onPlayer();
   }
 
-  /// Opens the stream and checks the first frame, both at the same time.
-  Future<ModestVideoPlayer> _open({required bool shared}) async {
+  Future<void> _broke(Object e) async {
+    _error = e;
+    _fail(_openedAt == null ? ModestVideoFailReason.open : ModestVideoFailReason.check, e);
+    _started = false;
+    await _close();
+    if (!_disposed) _set(ModestVideoPhase.failed);
+  }
+
+  /// Opens the video and waits for the first verdict (and the picture, when it
+  /// is safe).
+  Future<void> _open({int? limit, bool? shared}) async {
     _openedAt = _frameAt = _checkedAt = null;
-    if (_seen.isNotEmpty) {
-      _checkedAt = Duration.zero;
-      _by = ModestVideoCheckedBy.ahead;
-    }
-    var feed = _feed;
-    ModestVideoPlayer? player;
+    shared ??= shareDownload;
+    final first = _first = Completer<void>();
+    first.future.ignore();
+    VideoFeed? feed;
     try {
+      var source = url;
       if (shared) {
-        feed ??= _feed = VideoFeed(Uri.parse(url), httpHeaders);
-        feed.open();
-        _source = await feed.start();
-        _sourceHeaders = const {};
-      } else {
-        _source = url;
-        _sourceHeaders = httpHeaders;
+        feed = _feed = VideoFeed(Uri.parse(url), httpHeaders, limit: limit);
+        source = await feed.start();
+        if (_disposed || _first != first) throw StateError('closed');
+        if (_phase != ModestVideoPhase.idle) feed.open();
       }
-      if (_disposed) throw StateError('disposed');
-      final p = player = _opening = _newPlayer(_source, _sourceHeaders);
+      final p = _player = _playerFor(source, shared ? const {} : httpHeaders);
+      p.onFrame = (f) => _check(p, f);
+      p.addListener(_onPlayer);
       unawaited(p.setLooping(looping));
       unawaited(p.setVolume(_muted ? 0 : 1));
-      await Future.wait([
-        p.initialize().then((_) => _openedAt = _now),
-        // Play is asked for as soon as the picture may show, ready or not.
-        (_first ??= _checkFirst()).then((_) {
-          if (_wanted && !_disposed && identical(_opening, p)) unawaited(p.play());
-        }),
-      ], eagerError: true)
-          .timeout(openTimeout);
-      return p;
+      // Asked for now, so no time is lost between ready and playing.
+      if (_wanted) unawaited(p.play());
+      await p.initialize();
+      _openedAt = _now;
+      _onPlayer();
+      await first.future;
     } catch (e) {
-      final arrived = feed?.arrived ?? false;
-      _opening = _first = null;
-      await player?.dispose();
-      await _closeSource();
       // The video arrives, but not from this phone's own address (a proxy, or
       // cleartext traffic is not allowed): without it then.
-      if (arrived && !_disposed && e is! TimeoutException && _frameAt == null) return _open(shared: false);
+      if ((feed?.arrived ?? false) && _openedAt == null && !_disposed && _first == first) {
+        final opening = _opening;
+        await _close();
+        _opening = opening;
+        if (!_disposed) return _open(shared: false);
+      }
       rethrow;
     }
   }
 
-  Future<void> _closeSource() async {
-    final f = _feed;
-    _feed = null;
-    await _closeReader();
+  ModestVideoPlayer _playerFor(String source, Map<String, String> headers) {
+    final make = _newPlayer;
+    if (make != null) return make(source, headers);
+    if (PlatformModestPlayer.supported) return PlatformModestPlayer(source, headers);
+    if (filter.enabled) throw UnsupportedError('Videos cannot be checked on this platform');
+    return VideoPlayerModestPlayer(source, headers);
+  }
+
+  /// Gives the player and the download back; [play] opens them again.
+  Future<void> _close() async {
+    if (_ahead == this) _ahead = null;
+    final p = _player, f = _feed, first = _first;
+    _player = _feed = _first = _opening = null;
+    if (first != null && !first.isCompleted) first.completeError(StateError('closed'));
+    _obscured = false;
+    p?.removeListener(_onPlayer);
+    p?.onFrame = null;
+    await p?.dispose();
     await f?.close();
   }
 
-  Future<void> _closeReader() async {
-    final r = _reader;
-    _reader = null;
-    await r?.close();
-  }
-
-  Future<ModestVideoFrame?> _frame(Duration at) => (_reader ??= _newReader(_source, _sourceHeaders)).next(at);
-
-  /// Throws when no frame can be taken (slow or broken network): that is not
-  /// a verdict. A frame that is taken but cannot be decoded gets the filter's
-  /// failure policy.
-  Future<void> _checkFirst() async {
-    var r = filter.peek(frameKey);
-    _by = r == null ? ModestVideoCheckedBy.device : ModestVideoCheckedBy.cache;
-    if (r == null) {
-      final frame = await _frame(Duration.zero);
-      if (frame == null) throw StateError('no frame');
-      if (_disposed) return;
-      _frameAt = _now;
-      r = await filter.check(frameKey, bytes: frame.bytes, cancel: _gone.future);
-      if (r == null || _disposed) return;
+  /// One frame that the player holds back.
+  Future<void> _check(ModestVideoPlayer p, ModestVideoFrame f) async {
+    final first = _frames == 0 && _seen.isEmpty;
+    if (first && _phase != ModestVideoPhase.idle) _frameAt = _now;
+    final watch = Stopwatch()..start();
+    final jumps = _jumps;
+    final known = _seen[f.at];
+    final r = known ?? await filter.checkPixels(f.rgba);
+    if (_disposed || _player != p) return;
+    _seen[f.at] = r;
+    if (known == null) {
+      _frames++;
+      if (r.obscured) _flagged++;
+      if (!first && watch.elapsed > quick) _late += watch.elapsed - quick;
     }
-    _checkedAt = _now;
-    _saw(Duration.zero, r);
-  }
-
-  /// Checks the frames ahead of the picture until the controller is gone.
-  Future<void> _checkOn() async {
-    if (_checking) return;
-    _checking = true;
-    final watch = Stopwatch();
-    var failed = 0;
-    Duration? end;
-    while (!_disposed) {
-      final step = _reader?.step ?? PlatformFrameReader.decoderStep;
-      final at = _nextAt(step, watch.elapsed);
-      if (at >= (end ?? duration)) {
-        // All of it is checked: the decoder is free for others.
-        await _closeReader();
-        if (_disposed) break;
-        await _poke.future;
-        continue;
-      }
-      if (at > (_seeking ?? position) + checkAhead) {
-        await _poke.future;
-        continue;
-      }
-      watch
-        ..reset()
-        ..start();
-      try {
-        if (!await _checkFrame(at)) end = at;
-        failed = 0;
-      } catch (_) {
-        // The network, probably: the player waits for it too.
-        if (_disposed) break;
-        failed++;
-        await Future.any([_gone.future, Future<void>.delayed(Duration(milliseconds: 300 * failed.clamp(1, 10)))]);
-      }
-      watch.stop();
+    if (_jumps != jumps) return;
+    _checkedAt ??= _now;
+    // Approved before the blur goes, so there is something to see then.
+    f.decide(!r.obscured || filter.revealObscured.value);
+    _safeRun = r.obscured ? 0 : _safeRun + 1;
+    if (r.obscured) {
+      _obscured = true;
+    } else if (_safeRun >= _calm) {
+      _obscured = false;
     }
-    _checking = false;
-    await _closeReader();
-  }
-
-  /// Checks one frame; false when the video ends before it.
-  Future<bool> _checkFrame(Duration at) async {
-    final frame = await _frame(at);
-    if (frame == null) return false;
-    if (_disposed) return true;
-    final r =
-        await filter.check('$url#frame=${at.inMilliseconds}', bytes: frame.bytes, cancel: _gone.future, remember: false);
-    if (r != null && !_disposed) _saw(at, r);
-    return true;
-  }
-
-  /// The next frame to check: the first one after the picture that is not
-  /// checked. When the phone is too slow, one that it can still check in time
-  /// ([took]: how long the last one took).
-  Duration _nextAt(Duration step, Duration took) {
-    final p = _seeking ?? position;
-    Duration grid(Duration d) => step * (d.inMicroseconds ~/ step.inMicroseconds);
-    var at = grid(p);
-    final has = _frameFor(p);
-    if (has != null && p - has >= step) at = grid(p + took) + step;
-    while (_seen.containsKey(at)) {
-      at += step;
-    }
-    return at;
-  }
-
-  void _wake() {
-    final p = _poke;
-    _poke = Completer<void>();
-    p.complete();
-  }
-
-  void _saw(Duration at, ModestyResult r) {
-    final first = _result == null;
-    // A frame at the grid before a jump's place stands for that place.
-    if (at < _from && _from - at < const Duration(seconds: 1)) _from = at;
-    _seen[at] = r.obscured;
-    if (first || (r.obscured && !_result!.obscured)) {
+    if (_result == null || (r.obscured && !_result!.obscured)) {
       _result = r;
-      // What [prepare] found is told when it is played.
-      if (_phase != ModestVideoPhase.idle) _tell(r);
+      // What was found before play is told when it is played.
+      if (_phase == ModestVideoPhase.ready) onResult?.call(r);
     }
-    _notify();
-  }
-
-  bool _told = false;
-  void _tell(ModestyResult r) {
-    _told = true;
-    onResult?.call(r);
+    _onPlayer();
   }
 
   /// The player was playing at its last change: the end is the moment it
   /// stops near the end, not any later look at a stale position.
   bool _wasPlaying = false;
-  Duration _lastPosition = Duration.zero;
 
   void _onPlayer() {
     final p = _player;
-    if (p != null) {
+    if (p == null || _disposed) return;
+    final first = _first;
+    if (first != null && !first.isCompleted) {
+      if (p.error != null) {
+        first.completeError(p.error!);
+      } else if (_openedAt != null && (p.shown || _obscured)) {
+        first.complete();
+      }
+    }
+    if (_phase == ModestVideoPhase.ready) {
+      if (p.error != null) {
+        // Not now: the player is telling its listeners.
+        scheduleMicrotask(() {
+          if (_player == p && !_disposed) _broke(p.error!);
+        });
+        return;
+      }
       if (_wait != null && _started && p.isPlaying && p.position > Duration.zero) _moved();
       final stopped = _wasPlaying && !p.isPlaying;
-      _wasPlaying = p.isPlaying;
-      final d = p.duration, moved = p.position - _lastPosition;
-      if (moved < Duration.zero) _from = p.position;
-      final frame = _frameFor(p.position);
-      if (p.isPlaying &&
-          frame != null &&
-          moved > Duration.zero &&
-          moved < const Duration(seconds: 1) &&
-          p.position - frame > (_reader?.step ?? Duration.zero) + _lead &&
-          _reader != null) {
-        _late += moved;
-      }
-      if (moved != Duration.zero) _wake();
-      _lastPosition = p.position;
+      final d = p.duration;
       if (stopped && !looping && _started && d > Duration.zero && p.position >= d - const Duration(milliseconds: 250)) {
         // The end: back to the cover, ready to play from the start.
         _started = false;
+        _wasPlaying = false;
+        _jumped();
         unawaited(p.seekTo(Duration.zero));
       }
     }
+    _wasPlaying = p.isPlaying;
     _notify();
   }
 
@@ -717,10 +519,10 @@ class ModestVideoController extends ChangeNotifier {
     _wait = null;
     onStart?.call(ModestVideoStart(
       total: total,
-      opened: _openedAt ?? total,
-      checked: _checkedAt ?? total,
-      frame: _frameAt,
-      by: _by,
+      opened: _prepared ? Duration.zero : _openedAt ?? total,
+      checked: _prepared ? Duration.zero : _checkedAt ?? total,
+      frame: _prepared ? null : _frameAt,
+      prepared: _prepared,
     ));
   }
 
@@ -738,12 +540,7 @@ class ModestVideoController extends ChangeNotifier {
     _leave();
     _disposed = true;
     _gone.complete();
-    _wake();
-    final p = _player;
-    _player = null;
-    p?.removeListener(_onPlayer);
-    unawaited(p?.dispose());
-    unawaited(_closeSource());
+    unawaited(_close());
     super.dispose();
   }
 }

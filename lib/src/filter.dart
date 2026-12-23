@@ -248,10 +248,7 @@ class ModestyFilter {
   /// Requests for the same key share one check. [cancel] (a future that
   /// completes when the caller no longer needs the answer) lets queued work
   /// be skipped; the returned future then completes with null.
-  ///
-  /// [remember] false keeps the score out of the cache: for the many frames
-  /// of a video.
-  Future<ModestyResult?> check(String url, {Uint8List? bytes, Future<void>? cancel, bool remember = true}) async {
+  Future<ModestyResult?> check(String url, {Uint8List? bytes, Future<void>? cancel}) async {
     if (!enabled) return const ModestyResult(ModestyVerdict.safe, ModestySource.disabled);
     await _loadCache();
     final key = keyOf(url);
@@ -260,12 +257,30 @@ class ModestyFilter {
       _emit(ModestyEvent(ModestyEventType.cacheHit, key: key, result: known));
       return known;
     }
-    final job = _jobs[key] ??= _Job(key, url, bytes, remember)..start(this);
+    final job = _jobs[key] ??= _Job(key, url, bytes)..start(this);
     job.waiters++;
     _fetchSlots.bump(job);
     _decodeSlots.bump(job);
     unawaited(cancel?.then((_) => job.release()));
     return job.done.future;
+  }
+
+  /// Checks one picture that is already in the model's form
+  /// ([ModestyModel.inputLength] bytes, RGBA): a frame of a video. It goes
+  /// before the photos that wait, and nothing about it is kept.
+  Future<ModestyResult> checkPixels(Uint8List rgba) async {
+    if (!enabled) return const ModestyResult(ModestyVerdict.safe, ModestySource.disabled);
+    try {
+      final s = await (await _getRuntime()).run(rgba);
+      final result = _fromScore(s.score, ModestySource.model);
+      _emit(ModestyEvent(ModestyEventType.scored, key: 'pixels', result: result, inferenceMicros: s.inferenceMicros));
+      return result;
+    } on ModestyModelException catch (e) {
+      if (e.reason == 'timeout' || e.reason == 'closed') _dropRuntime(e.reason);
+      return _failed('pixels', e.reason, e.message);
+    } catch (e) {
+      return _failed('pixels', 'inference_failed', '$e');
+    }
   }
 
   Future<ModestyResult?> _run(_Job job) async {
@@ -312,7 +327,7 @@ class ModestyFilter {
           if (e.reason == 'timeout' || e.reason == 'closed') _dropRuntime(e.reason);
           return _fail(job.key, e.reason, e.message, remember: const Duration(seconds: 30));
         }
-        if (job.remember) cache.remember(job.key, variantKeyOf(job.key), s.score);
+        cache.remember(job.key, variantKeyOf(job.key), s.score);
         final result = _fromScore(s.score, ModestySource.model);
         _emit(ModestyEvent(ModestyEventType.scored,
             key: job.key,
@@ -330,13 +345,18 @@ class ModestyFilter {
   }
 
   ModestyResult _fail(String key, String code, String message, {required Duration remember}) {
+    final result = _failed(key, code, message);
+    _failures[key] = (result, DateTime.now().add(remember));
+    if (_failures.length > 500) _failures.remove(_failures.keys.first);
+    return result;
+  }
+
+  ModestyResult _failed(String key, String code, String message) {
     final result = ModestyResult(
       onFailure == ModestyFailurePolicy.obscure ? ModestyVerdict.obscured : ModestyVerdict.safe,
       ModestySource.failure,
       error: code,
     );
-    _failures[key] = (result, DateTime.now().add(remember));
-    if (_failures.length > 500) _failures.remove(_failures.keys.first);
     _emit(ModestyEvent(ModestyEventType.failed, key: key, result: result, error: code));
     if (kDebugMode) debugPrint('modesty: $code for $key: $message');
     return result;
@@ -403,10 +423,9 @@ String _identity(String url) => url;
 String? _none(String key) => null;
 
 class _Job {
-  _Job(this.key, this.url, this.bytes, this.remember);
+  _Job(this.key, this.url, this.bytes);
   final String key, url;
   final Uint8List? bytes;
-  final bool remember;
   final done = Completer<ModestyResult?>();
   int waiters = 0;
   int order = 0;

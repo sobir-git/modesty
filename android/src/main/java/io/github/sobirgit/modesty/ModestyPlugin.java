@@ -1,98 +1,122 @@
 package io.github.sobirgit.modesty;
 
-import android.os.Handler;
-import android.os.Looper;
 import androidx.annotation.NonNull;
+import androidx.annotation.OptIn;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
+import io.flutter.view.TextureRegistry;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
-/** Frames of videos for the model: one {@link FrameReader} with its own thread for each open video. */
+/** Video players for Dart, each with the id that Dart gave it. */
 public final class ModestyPlugin implements FlutterPlugin, MethodChannel.MethodCallHandler {
-  private interface Work {
-    Object run() throws Exception;
-  }
-
-  private static final class Reader {
-    final FrameReader frames;
-    final ExecutorService thread = Executors.newSingleThreadExecutor();
-
-    Reader(FrameReader frames) {
-      this.frames = frames;
-    }
-
-    void close() {
-      frames.cancel();
-      thread.execute(frames::release);
-      thread.shutdown();
-    }
-  }
-
-  private final Handler main = new Handler(Looper.getMainLooper());
-  private final Map<Integer, Reader> readers = new HashMap<>();
+  private final Map<Integer, GatedPlayer> players = new HashMap<>();
+  private FlutterPluginBinding flutter;
   private MethodChannel channel;
-  private int last;
 
   @Override
   public void onAttachedToEngine(@NonNull FlutterPluginBinding binding) {
-    channel = new MethodChannel(binding.getBinaryMessenger(), "modesty/frames");
+    flutter = binding;
+    channel = new MethodChannel(binding.getBinaryMessenger(), "modesty/player");
     channel.setMethodCallHandler(this);
   }
 
   @Override
   public void onDetachedFromEngine(@NonNull FlutterPluginBinding binding) {
     channel.setMethodCallHandler(null);
-    for (Reader r : readers.values()) r.close();
-    readers.clear();
+    closeAll();
+  }
+
+  private void closeAll() {
+    for (GatedPlayer p : players.values()) p.close();
+    players.clear();
   }
 
   @Override
   public void onMethodCall(@NonNull MethodCall call, @NonNull MethodChannel.Result result) {
-    if (call.method.equals("open")) {
-      Map<String, String> headers = call.argument("headers");
-      readers.put(++last, new Reader(new FrameReader(call.argument("url"), headers, call.argument("maxSide"))));
-      result.success(last);
-      return;
+    switch (call.method) {
+      case "reset": // Dart started again (hot restart) and knows none of them.
+        closeAll();
+        result.success(null);
+        return;
+      case "warm":
+        warm();
+        result.success(null);
+        return;
+      case "open":
+        result.success(open(call));
+        return;
     }
-    if (call.method.equals("warm")) {
-      new Thread(() -> FrameReader.decoders("video/avc")).start();
+    Integer id = call.argument("id");
+    GatedPlayer p = players.get(id);
+    if (p == null) {
       result.success(null);
       return;
     }
-    Integer id = call.argument("id");
-    Reader r = readers.get(id);
     switch (call.method) {
-      case "next":
-        if (r == null) {
-          result.error("closed", "The reader is closed", null);
-          return;
-        }
-        long at = ((Number) call.argument("at")).longValue();
-        on(r, result, () -> r.frames.next(at));
+      case "play":
+        p.play();
+        break;
+      case "pause":
+        p.pause();
+        break;
+      case "seek":
+        p.seek(((Number) call.argument("position")).longValue());
+        break;
+      case "volume":
+        p.volume(((Number) call.argument("volume")).floatValue());
+        break;
+      case "looping":
+        p.looping(Boolean.TRUE.equals(call.argument("looping")));
+        break;
+      case "decide":
+        p.decide(((Number) call.argument("token")).intValue(), Boolean.TRUE.equals(call.argument("safe")));
         break;
       case "close":
-        readers.remove(id);
-        if (r != null) r.close();
-        result.success(null);
+        players.remove(id);
+        p.close();
         break;
       default:
         result.notImplemented();
+        return;
     }
+    result.success(null);
   }
 
-  private void on(Reader r, MethodChannel.Result result, Work work) {
-    r.thread.execute(() -> {
-      try {
-        Object value = work.run();
-        main.post(() -> result.success(value));
-      } catch (Exception e) {
-        String code = r.frames.networkBroken() ? "network" : "decoder";
-        main.post(() -> result.error(code, e.toString(), null));
-      }
-    });
+  private long open(MethodCall call) {
+    int id = call.argument("id");
+    Map<String, String> headers = call.argument("headers");
+    TextureRegistry.SurfaceTextureEntry texture = flutter.getTextureRegistry().createSurfaceTexture();
+    long number = texture.id();
+    players.put(
+        id,
+        new GatedPlayer(
+            flutter.getApplicationContext(),
+            texture,
+            (event, values) -> {
+              values.put("id", id);
+              channel.invokeMethod(event, values);
+            },
+            call.argument("url"),
+            headers,
+            ((Number) call.argument("volume")).floatValue(),
+            Boolean.TRUE.equals(call.argument("looping")),
+            Boolean.TRUE.equals(call.argument("play"))));
+    return number;
+  }
+
+  /** The list of decoders takes long to read the first time (0.3 s and more). */
+  @OptIn(markerClass = UnstableApi.class)
+  private static void warm() {
+    new Thread(
+            () -> {
+              MediaCodecUtil.warmDecoderInfoCache(MimeTypes.VIDEO_H264, false, false);
+              MediaCodecUtil.warmDecoderInfoCache(MimeTypes.AUDIO_AAC, false, false);
+            })
+        .start();
   }
 }

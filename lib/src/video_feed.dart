@@ -3,9 +3,9 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
 
-/// One download of a video for two readers: the player and the frame reader.
-/// Both read it from this phone (`http://127.0.0.1`), so the check costs no
-/// second download, and the start needs only one connection to the server.
+/// The package's own download of a video for the player, which reads it from
+/// this phone (`http://127.0.0.1`): a jump back and a second play cost no
+/// second download, and the start of it can be there before play.
 ///
 /// It downloads what a reader needs and a little more ([_ahead]), keeps it in
 /// a temporary file until [close], and goes to another place when a reader

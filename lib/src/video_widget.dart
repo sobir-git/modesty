@@ -162,15 +162,7 @@ class ModestVideo extends StatelessWidget {
           final flagged =
               r != null && r.obscured ? r : const ModestyResult(ModestyVerdict.obscured, ModestySource.unchecked);
           Widget picture;
-          if (status.obscured && !c.filter.revealObscured.value) {
-            // Never the picture itself under a blur: nothing of it is drawn.
-            picture = Semantics(
-              label: labels.hidden,
-              image: true,
-              excludeSemantics: true,
-              child: (obscuredBuilder ?? _obscured)(context, flagged, coverBuilder(context)),
-            );
-          } else if (c.phase == ModestVideoPhase.ready && player != null && c.started) {
+          if (c.phase == ModestVideoPhase.ready && player != null && c.started) {
             picture = ColoredBox(
               color: background,
               child: ClipRect(
@@ -180,7 +172,25 @@ class ModestVideo extends StatelessWidget {
                 ),
               ),
             );
-            if (status.obscured) picture = (revealedBuilder ?? _revealed)(context, flagged, picture);
+            if (status.obscured && c.filter.revealObscured.value) {
+              picture = (revealedBuilder ?? _revealed)(context, flagged, picture);
+            } else if (status.obscured) {
+              // The player holds the last approved picture. It stays under the
+              // cover, because Android's player waits when nobody takes its
+              // pictures.
+              picture = Stack(
+                fit: StackFit.expand,
+                children: [
+                  picture,
+                  Semantics(
+                    label: labels.hidden,
+                    image: true,
+                    excludeSemantics: true,
+                    child: (obscuredBuilder ?? _obscured)(context, flagged, coverBuilder(context)),
+                  ),
+                ],
+              );
+            }
           } else {
             picture = coverBuilder(context);
           }
@@ -316,7 +326,8 @@ class ModestVideoDefaultControls extends StatelessWidget {
                   height: 3,
                   color: const Color(0x40FFFFFF),
                   alignment: Alignment.centerLeft,
-                  child: FractionallySizedBox(widthFactor: s.progress, heightFactor: 1, child: const ColoredBox(color: _white)),
+                  child: FractionallySizedBox(
+                      widthFactor: s.progress, heightFactor: 1, child: const ColoredBox(color: _white)),
                 ),
               ),
             ),

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- `ModestVideo` has its own player, on Android (ExoPlayer) and iOS (AVPlayer). The frames for the model come from the player itself, 4 a second on both, and a frame that is due for a check shows only after it is approved. Before, a second reader decoded the video beside the player, only 1 frame a second on iOS, and a slow phone could show a part before it was checked.
+- The video is downloaded and decoded once, also without `shareDownload`.
+- `prepare(download: true)` opens the player and checks the first frame before play. Only the video prepared last stays open.
+- `ModestVideoChecks.late` is now how long the picture stood still for checks.
+- New `ModestyFilter.checkPixels` for pictures that are already in the model's form.
+- Breaking: `ModestFrameReader`, `PlatformFrameReader`, `frameReader`, `frameKey` and `ModestVideoCheckedBy` are gone; `ModestVideoStart.by` is now `prepared`; `check(remember:)` is gone. A `ModestVideoPlayer` of your own gives its frames to `onFrame` and has `shown` and `error`.
+- `get_thumbnail_video` is not needed any more.
+
 ## 0.5.0
 
 - `ModestVideo` checks the whole video on the phone: it starts as soon as the first frame is checked, and the rest is checked while it plays, ahead of the picture (4 frames a second on Android, 1 on iOS). Before, only four frames were checked.

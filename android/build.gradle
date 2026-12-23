@@ -16,3 +16,10 @@ android {
         minSdk = 24
     }
 }
+
+dependencies {
+    // The version video_player_android uses: all Media3 parts of an app must have the same one.
+    def media3 = "1.9.2"
+    implementation "androidx.media3:media3-exoplayer:$media3"
+    implementation "androidx.media3:media3-effect:$media3"
+}

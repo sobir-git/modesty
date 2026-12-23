@@ -8,3 +8,9 @@ pubspec.lock
 *.iml
 .DS_Store
 example/android/local.properties
+
+# Made by `flutter create --platforms android,ios .`
+example/android/
+example/ios/
+example/test/
+example/.metadata
