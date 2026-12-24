@@ -156,6 +156,28 @@ and in the manifest `<application android:networkSecurityConfig="@xml/network_se
 - **Whole image, 160 px.** The model sees the whole picture shrunk to 160×160. Small details in large collages or very tall description images can be missed.
 - **Animated images:** only the first frame is checked. **Video:** use `ModestVideo`, which checks 4 frames a second: something shorter can be missed.
 
+## The web
+
+[`web/`](web/) holds the filter for ordinary web pages: `modesty.js` and the model as WebAssembly (`modesty.wasm`, and `modesty-nosimd.wasm` for browsers without SIMD; about 1 MB compressed, one of the two is loaded). It runs in a worker in the visitor's browser; no photo is sent anywhere. Photos only, no video.
+
+```html
+<style>
+  img[data-modesty] { opacity: 0 }
+  img[data-modesty=safe], img[data-modesty=blurred] { opacity: 1 }
+</style>
+<img crossorigin="anonymous" data-modesty src="https://...">
+<script src="modesty.js"></script>
+<script>
+  modesty.start({ wasm: "modesty.wasm", wasmOld: "modesty-nosimd.wasm", photos: "img[data-modesty]" });
+</script>
+```
+
+- A photo stays hidden until it is checked. A revealing one is replaced by a blurred picture. When the model cannot load, every photo is blurred.
+- The photo's host must allow reading (`Access-Control-Allow-Origin`), else the photo stays hidden. Without JavaScript nothing is shown.
+- Scores are kept in `localStorage`, so a photo is checked once.
+- On 552 product photos, given the same 160 x 160 pixels, both builds gave the same verdict as the official TensorFlow Lite runtime on every photo. Browsers scale photos down slightly differently from Flutter: 3 of the 552, all near the threshold, got another verdict.
+- `web/build.sh` builds the two files again after a change of the model or of `web/src/`.
+
 ## Use without Flutter
 
 The model is an ordinary TFLite file, published in [`models/`](models/) together with its `SHA256SUMS`.

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New `web/`: the photo filter for ordinary web pages, with the model as WebAssembly. It runs in the visitor's browser.
+
 ## 0.6.0
 
 - `ModestVideo` has its own player, on Android (ExoPlayer) and iOS (AVPlayer). The frames for the model come from the player itself, 4 a second on both, and a frame that is due for a check shows only after it is approved. Before, a second reader decoded the video beside the player, only 1 frame a second on iOS, and a slow phone could show a part before it was checked.
