@@ -153,8 +153,9 @@ final class GatedPlayer: NSObject {
     }
   }
 
-  /// Copies become JPEGs here, behind everything the person waits for.
-  private static let encoder = DispatchQueue(label: "modesty.jpeg", qos: .background)
+  /// Copies become JPEGs here, behind everything the person waits for. Not `.background`: iOS may hold
+  /// that back for minutes, and a held copy keeps its frame in memory.
+  private static let encoder = DispatchQueue(label: "modesty.jpeg", qos: .utility)
   private static let drawing = CIContext(options: [.cacheIntermediates: false])
 
   /// The longer side of a copy.

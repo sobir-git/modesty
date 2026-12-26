@@ -256,14 +256,19 @@ void main() {
   testWidgets('the sampler gets whole frames, upright', (t) async {
     for (final (name, w, h) in [('plain.mp4', 320, 240), ('turned.mp4', 240, 320)]) {
       final pictures = <Uint8List>[];
+      final asked = <Duration>[]; // the first checked frame need not be the one at zero
       final c = ModestVideoController(
         url: await file(name),
         filter: filter,
-        sampler: (at, _) => at == Duration.zero ? pictures.add : null,
+        sampler: (at, _) {
+          asked.add(at);
+          return asked.length == 1 ? pictures.add : null;
+        },
       );
       await show(t, c);
       unawaited(c.play());
-      await until(t, 'a picture of $name', () => pictures.isNotEmpty);
+      await until(t, 'the sampler is asked about $name', () => asked.isNotEmpty);
+      await until(t, 'a picture of $name (frame at ${asked.first})', () => pictures.isNotEmpty);
       expect(pictures.first.take(2), [0xFF, 0xD8]);
       final codec = await instantiateImageCodec(pictures.first);
       final image = (await codec.getNextFrame()).image;
