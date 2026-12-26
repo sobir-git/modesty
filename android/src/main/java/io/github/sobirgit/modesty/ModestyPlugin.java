@@ -76,6 +76,9 @@ public final class ModestyPlugin implements FlutterPlugin, MethodChannel.MethodC
       case "decide":
         p.decide(((Number) call.argument("token")).intValue(), Boolean.TRUE.equals(call.argument("safe")));
         break;
+      case "copy":
+        p.copy(((Number) call.argument("token")).intValue(), result::success);
+        return;
       case "close":
         players.remove(id);
         p.close();

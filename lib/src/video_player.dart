@@ -10,7 +10,7 @@ import 'model.dart';
 
 /// A frame that the player holds back until [decide] is called.
 class ModestVideoFrame {
-  ModestVideoFrame(this.at, this.rgba, this.decide);
+  ModestVideoFrame(this.at, this.rgba, this.decide, {this.copy});
 
   /// Its place in the video.
   final Duration at;
@@ -21,6 +21,11 @@ class ModestVideoFrame {
   /// True: the player shows it, and what follows until the next frame that it
   /// holds back. False: the last approved picture stays.
   final void Function(bool show) decide;
+
+  /// The whole frame as a JPEG (its longer side at most 1280 px), or null when
+  /// that did not work. Call it before [decide]; it does not hold up the
+  /// video. Null when the player cannot do it.
+  final Future<Uint8List?> Function()? copy;
 }
 
 /// The player a [ModestVideoController] drives; tests pass a fake.
@@ -177,10 +182,22 @@ class PlatformModestPlayer extends ChangeNotifier implements ModestVideoPlayer {
         void decide(bool show) => _call('decide', {'token': token, 'safe': show}).ignore();
         final onFrame = this.onFrame;
         if (onFrame == null) return decide(false);
-        onFrame(ModestVideoFrame(Duration(microseconds: values['at'] as int), values['rgba'] as Uint8List, decide));
+        onFrame(ModestVideoFrame(Duration(microseconds: values['at'] as int), values['rgba'] as Uint8List, decide,
+            copy: () => _copy(token)));
         return;
     }
     notifyListeners();
+  }
+
+  Future<Uint8List?> _copy(int token) async {
+    if (!_open || _closed) return null;
+    try {
+      // Without an answer nobody waits for ever: a frame may be left behind.
+      return await _channel
+          .invokeMethod<Uint8List>('copy', {'id': _id, 'token': token}).timeout(const Duration(seconds: 15));
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Pictures drawn so far.

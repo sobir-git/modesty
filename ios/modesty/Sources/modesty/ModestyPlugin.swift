@@ -50,6 +50,10 @@ public final class ModestyPlugin: NSObject, FlutterPlugin {
     case "looping": player.looping = args["looping"] as? Bool ?? false
     case "decide":
       player.decide(token: (args["token"] as? NSNumber)?.intValue ?? 0, safe: args["safe"] as? Bool ?? false)
+    case "copy":
+      return player.copy(token: (args["token"] as? NSNumber)?.intValue ?? 0) { jpeg in
+        result(jpeg.map { FlutterStandardTypedData(bytes: $0) })
+      }
     case "close":
       players[id] = nil
       player.close()

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -42,8 +43,14 @@ class FakePlayer extends ChangeNotifier implements ModestVideoPlayer {
           decided.add((ms, show));
           if (show) _shown = true;
           if (!disposed) notifyListeners();
+        }, copy: () async {
+          copied.add((ms, decided.length));
+          return Uint8List.fromList([ms ~/ 250]);
         }),
       );
+
+  /// The frames asked for as a picture, and how many were decided before.
+  final copied = <(int, int)>[];
 
   void breaks(Object error) {
     _error = error;
@@ -253,6 +260,35 @@ void main() {
     expect(p.decided.where((d) => !d.$2).map((d) => d.$1), [1000, 1500]);
     expect(rig.results.map((r) => r.obscured), [false, true]);
     expect((c.checks.frames, c.checks.flagged), (7, 2));
+  });
+
+  test('the sampler is asked about each new frame, and gets only the pictures it wants, asked for before the verdict',
+      () async {
+    final rig = Rig(scores: {250: 0.9});
+    final asked = <(int, bool)>[], got = <int>[];
+    final c = ModestVideoController(
+      url: 'https://x.test/v.mp4',
+      filter: rig.filter,
+      playerFactory: (url, headers) {
+        final p = FakePlayer(rig, url, headers);
+        rig.players.add(p);
+        return p;
+      },
+      sampler: (at, r) {
+        asked.add((at.inMilliseconds, r.obscured));
+        return r.obscured ? (jpeg) => got.add(jpeg.single) : null;
+      },
+    );
+    addTearDown(c.dispose);
+    await c.play();
+    final p = rig.players.single;
+    p.frame(250);
+    await pumpEventQueue();
+    p.frame(250); // the same place again
+    await pumpEventQueue();
+    expect(asked, [(0, false), (250, true)]);
+    expect(p.copied, [(250, 1)]);
+    expect(got, [1]);
   });
 
   testWidgets('after a jump one safe frame is enough, and a late verdict about the old place does not count',

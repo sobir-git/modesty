@@ -1,6 +1,7 @@
 package io.github.sobirgit.modesty;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
@@ -26,11 +27,14 @@ import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import io.flutter.view.TextureRegistry;
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** ExoPlayer whose picture goes through a {@link FrameGate} into a Flutter texture. Main thread only. */
 @OptIn(markerClass = UnstableApi.class)
@@ -39,7 +43,26 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
     void send(String event, Map<String, Object> values);
   }
 
+  interface Answer {
+    void give(byte[] jpeg);
+  }
+
   private static final long TICK_MS = 100;
+
+  /** Copies of frames become JPEGs here, behind everything the person waits for. */
+  private static final ExecutorService ENCODER =
+      Executors.newSingleThreadExecutor(
+          job -> {
+            Thread t =
+                new Thread(
+                    () -> {
+                      android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                      job.run();
+                    },
+                    "modesty-jpeg");
+            t.setDaemon(true);
+            return t;
+          });
 
   private final Handler main = new Handler(Looper.getMainLooper());
   private final Events events;
@@ -50,6 +73,7 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
   private final Runnable tick = this::tick;
   private int width, height;
   private boolean ready, shown, closed;
+  private final Map<Integer, Answer> copies = new HashMap<>();
 
   GatedPlayer(
       Context context,
@@ -118,9 +142,20 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
     gate.decide(token, safe);
   }
 
+  /** The frame that waits for its answer, as a JPEG. Ask before {@link #decide}. */
+  void copy(int token, Answer answer) {
+    if (closed || !gate.copy(token)) {
+      answer.give(null);
+      return;
+    }
+    copies.put(token, answer);
+  }
+
   void close() {
     if (closed) return;
     closed = true;
+    for (Answer a : copies.values()) a.give(null);
+    copies.clear();
     main.removeCallbacksAndMessages(null);
     // First: the player waits for the drawing thread, which may wait for an answer.
     gate.close();
@@ -152,6 +187,33 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
           shown = true;
           state();
         });
+  }
+
+  @Override
+  public void onCopied(int token, FrameGate.Pixels picture) {
+    ENCODER.execute(
+        () -> {
+          byte[] jpeg = picture == null ? null : jpeg(picture);
+          main.post(
+              () -> {
+                Answer a = copies.remove(token);
+                if (a != null) a.give(jpeg);
+              });
+        });
+  }
+
+  private static byte[] jpeg(FrameGate.Pixels p) {
+    try {
+      Bitmap b = Bitmap.createBitmap(p.width, p.height, Bitmap.Config.ARGB_8888);
+      p.rgba.rewind();
+      b.copyPixelsFromBuffer(p.rgba);
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      boolean ok = b.compress(Bitmap.CompressFormat.JPEG, 95, out);
+      b.recycle();
+      return ok ? out.toByteArray() : null;
+    } catch (RuntimeException | OutOfMemoryError e) {
+      return null;
+    }
   }
 
   // From the player.

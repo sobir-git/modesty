@@ -30,10 +30,28 @@ final class FrameGate implements GlEffect {
 
     /** On the drawing thread: the first approved picture is in the texture. */
     void onShown();
+
+    /** On the drawing thread: the copy asked for with {@link #copy}; null when there is none. */
+    void onCopied(int token, Pixels picture);
+  }
+
+  /** A whole frame: RGBA, the top row first. */
+  static final class Pixels {
+    final ByteBuffer rgba;
+    final int width, height;
+
+    Pixels(ByteBuffer rgba, int width, int height) {
+      this.rgba = rgba;
+      this.width = width;
+      this.height = height;
+    }
   }
 
   static final int SIDE = 160;
   static final long EVERY_US = 250_000;
+
+  /** The longer side of a copy ({@link #copy}). */
+  private static final int COPY_SIDE = 1280;
 
   /** Without an answer a frame counts as sensitive. The first answer may wait for the model to load. */
   private static final long FIRST_WAIT_MS = 9_000, WAIT_MS = 4_000;
@@ -43,6 +61,8 @@ final class FrameGate implements GlEffect {
   private int token;
   private Boolean answer;
   private boolean answered;
+  private boolean asking;
+  private int copyOf;
   private volatile int jumps;
   private volatile boolean closed;
 
@@ -53,6 +73,25 @@ final class FrameGate implements GlEffect {
 
   FrameGate(Listener listener) {
     this.listener = listener;
+  }
+
+  /** The frame that waits now is also wanted as a picture. False: it does not wait any more. */
+  boolean copy(int token) {
+    synchronized (lock) {
+      if (closed || !asking || token != this.token || answer != null) return false;
+      copyOf = token;
+      return true;
+    }
+  }
+
+  /** The question is over: the token of its frame when a copy is wanted, else 0. */
+  private int takeCopy() {
+    synchronized (lock) {
+      int wanted = copyOf;
+      asking = false;
+      copyOf = 0;
+      return wanted;
+    }
   }
 
   void decide(int token, boolean safe) {
@@ -84,6 +123,7 @@ final class FrameGate implements GlEffect {
       if (closed || jumps != since) return false;
       mine = ++token;
       answer = null;
+      asking = true;
     }
     listener.onHeld(mine, atUs, rgba);
     synchronized (lock) {
@@ -187,6 +227,8 @@ final class FrameGate implements GlEffect {
         if (atUs >= next) {
           approved = ask(now, atUs, shrink(frame));
           next = (Math.floorDiv(atUs, EVERY_US) + 1) * EVERY_US;
+          int wanted = takeCopy();
+          if (wanted != 0) listener.onCopied(wanted, closed ? null : whole(frame));
         }
         if (!approved || closed || jumps != now) return;
         draw(copy, frame);
@@ -221,6 +263,36 @@ final class FrameGate implements GlEffect {
         GlUtil.focusFramebufferUsingCurrentContext(output[0], width, height);
       }
       return rgba;
+    }
+
+    /** The whole frame, or null: a copy never stops the video. */
+    private Pixels whole(int frame) {
+      int texture = 0, fbo = 0;
+      GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, output, 0);
+      try {
+        float scale = Math.min(1f, (float) COPY_SIDE / Math.max(width, height));
+        int w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+        ByteBuffer rgba = ByteBuffer.allocateDirect(w * h * 4);
+        texture = GlUtil.createTexture(w, h, false);
+        fbo = GlUtil.createFboForTexture(texture);
+        GlUtil.focusFramebufferUsingCurrentContext(fbo, w, h);
+        copy.setFloatUniform("flip", 1);
+        draw(copy, frame);
+        GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, rgba);
+        GlUtil.checkGlError();
+        return new Pixels(rgba, w, h);
+      } catch (GlUtil.GlException | OutOfMemoryError e) {
+        return null;
+      } finally {
+        copy.setFloatUniform("flip", 0);
+        try {
+          GlUtil.focusFramebufferUsingCurrentContext(output[0], width, height);
+          if (fbo != 0) GlUtil.deleteFbo(fbo);
+          if (texture != 0) GlUtil.deleteTexture(texture);
+        } catch (GlUtil.GlException e) {
+          // The next draw reports it.
+        }
+      }
     }
 
     private void draw(GlProgram p, int frame) throws GlUtil.GlException {

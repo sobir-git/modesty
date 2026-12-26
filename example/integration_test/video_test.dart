@@ -4,6 +4,7 @@
 // The test videos are red (0-2 s), green (2-3 s) and blue (3-6 s) with a white square at the top left.
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show instantiateImageCodec;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -250,6 +251,34 @@ void main() {
     debugPrint('prepared start ${starts.single.total.inMilliseconds} ms');
     expect(starts.single.prepared, isTrue);
     expect((await screen(t)).$1, 'red');
+  });
+
+  testWidgets('the sampler gets whole frames, upright', (t) async {
+    for (final (name, w, h) in [('plain.mp4', 320, 240), ('turned.mp4', 240, 320)]) {
+      final pictures = <Uint8List>[];
+      final c = ModestVideoController(
+        url: await file(name),
+        filter: filter,
+        sampler: (at, _) => at == Duration.zero ? pictures.add : null,
+      );
+      await show(t, c);
+      unawaited(c.play());
+      await until(t, 'a picture of $name', () => pictures.isNotEmpty);
+      expect(pictures.first.take(2), [0xFF, 0xD8]);
+      final codec = await instantiateImageCodec(pictures.first);
+      final image = (await codec.getNextFrame()).image;
+      expect((image.width, image.height), (w, h));
+      final data = (await image.toByteData())!.buffer.asUint8List();
+      String at(int x, int y) {
+        final i = (y * w + x) * 4;
+        return Eyes.colour(Uint8List(160 * 160 * 4)..setRange(0, 4, data, i), 0, 0);
+      }
+
+      expect([at(w ~/ 2, h ~/ 2), at(10, 10), at(w - 10, 10), at(10, h - 10)], ['red', 'white', 'red', 'red']);
+      await until(t, 'plays on', () => c.playing && player(c).drawn > 5);
+      await t.pumpWidget(const SizedBox());
+      c.dispose();
+    }
   });
 
   testWidgets('something that is no video fails', (t) async {

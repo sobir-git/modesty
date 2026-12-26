@@ -92,6 +92,11 @@ class ModestVideoFailure {
   final Object? error;
 }
 
+/// Asked about each newly checked frame of a video, to keep some of them (for
+/// example to improve the model). Answer with a function to get this frame as a
+/// JPEG, or null for no copy.
+typedef ModestVideoSampler = ValueChanged<Uint8List>? Function(Duration at, ModestyResult result);
+
 /// One video's state: which parts of it to blur, and the player. Owned by the
 /// caller (create it in `initState`, dispose it in `dispose`) so the same
 /// playback can be shown inline and full screen, and paused from outside
@@ -116,6 +121,7 @@ class ModestVideoController extends ChangeNotifier {
     this.onResult,
     this.onStart,
     this.onFailure,
+    this.sampler,
     ModestVideoPlayerFactory? playerFactory,
   })  : httpHeaders = {
           if (!(httpHeaders?.keys.any((k) => k.toLowerCase() == 'user-agent') ?? false))
@@ -154,6 +160,10 @@ class ModestVideoController extends ChangeNotifier {
 
   /// A start ended before the picture moved.
   final ValueChanged<ModestVideoFailure>? onFailure;
+
+  /// Chooses frames to copy. Only frames that the model scored are offered,
+  /// and never the same place twice.
+  final ModestVideoSampler? sampler;
 
   /// The player works a little ahead of the screen, so a check up to about
   /// this long is not seen.
@@ -457,6 +467,7 @@ class ModestVideoController extends ChangeNotifier {
       _frames++;
       if (r.obscured) _flagged++;
       if (!first && watch.elapsed > quick) _late += watch.elapsed - quick;
+      if (_jumps == jumps && r.source == ModestySource.model) _sample(f, r);
     }
     if (_jumps != jumps) return;
     _checkedAt ??= _now;
@@ -474,6 +485,15 @@ class ModestVideoController extends ChangeNotifier {
       if (_phase == ModestVideoPhase.ready) onResult?.call(r);
     }
     _onPlayer();
+  }
+
+  void _sample(ModestVideoFrame f, ModestyResult r) {
+    final copy = f.copy;
+    final take = copy == null ? null : sampler?.call(f.at, r);
+    if (take == null) return;
+    unawaited(copy!().then((jpeg) {
+      if (jpeg != null) take(jpeg);
+    }));
   }
 
   /// The player was playing at its last change: the end is the moment it

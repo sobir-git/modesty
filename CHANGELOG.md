@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `ModestVideoController.sampler`: keep chosen checked frames of a video as JPEGs (longer side at most 1280 px), for example to improve the model. Off by default; nothing leaves the app by itself. A `ModestVideoPlayer` of your own can offer it with `ModestVideoFrame.copy`.
 - New `web/`: the photo filter for ordinary web pages, with the model as WebAssembly. It runs in the visitor's browser.
 
 ## 0.6.0

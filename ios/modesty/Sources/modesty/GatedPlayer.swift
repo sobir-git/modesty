@@ -1,6 +1,8 @@
 import AVFoundation
 import Accelerate
+import CoreImage
 import Flutter
+import ImageIO
 import QuartzCore
 
 /// AVPlayer plays the sound and keeps the time; its pictures come here and not to the screen. Four times
@@ -140,6 +142,31 @@ final class GatedPlayer: NSObject {
     answered = true
     approved = safe
     if safe { show(buffer, at: heldAt) }
+  }
+
+  /// The frame that waits for its answer, as a JPEG. Ask before `decide`.
+  func copy(token: Int, _ answer: @escaping (Data?) -> Void) {
+    guard !closed, token == self.token, let buffer = held else { return answer(nil) }
+    Self.encoder.async {
+      let jpeg = autoreleasepool { Self.jpeg(buffer) }
+      DispatchQueue.main.async { answer(jpeg) }
+    }
+  }
+
+  /// Copies become JPEGs here, behind everything the person waits for.
+  private static let encoder = DispatchQueue(label: "modesty.jpeg", qos: .background)
+  private static let drawing = CIContext(options: [.cacheIntermediates: false])
+
+  /// The longer side of a copy.
+  private static let copySide: CGFloat = 1280
+
+  private static func jpeg(_ buffer: CVPixelBuffer) -> Data? {
+    var image = CIImage(cvPixelBuffer: buffer)
+    let scale = min(1, copySide / max(image.extent.width, image.extent.height))
+    if scale < 1 { image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
+    guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+    return drawing.jpegRepresentation(of: image, colorSpace: space, options: [quality: 0.95])
   }
 
   func close() {
