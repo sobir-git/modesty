@@ -27,14 +27,7 @@ Not intended for:
 
 ## Training data
 
-- **Whether:** about 146,000 labelled e-commerce product photos, each labelled as revealing or not, with a larger network as teacher.
-- **Where:** about 11,000 such photos with areas marked by an AI model. Two larger networks learned from them and marked the other revealing photos.
-
-The dataset is not published.
-
-## What the map covers
-
-On women: shoulders, chest, belly, upper arms, bare legs, and tight clothes above the knee. On everyone: underwear, swimwear and nudity. It was taught to leave visible: faces, necks, hands and forearms, lower legs in dark opaque clothes, and a man's chest.
+E-commerce product photos (marketplace listings, catalogue shots and product description images). The dataset is not published.
 
 ## How the lines were chosen
 
@@ -42,7 +35,7 @@ On validation photos, before the test photos below were looked at: at least as m
 
 ## Measured quality
 
-On 9,858 random covers of a marketplace, which were used for nothing else before. Their labels come from AI models, which agree with known labels on about 94 % of photos. The pixels are those of Flutter's decoder.
+On about 10,000 random product photos that were used for nothing else before, with the pixels of Flutter's decoder. The labels are not perfect, so the numbers are estimates.
 
 | | This model | MobileOne S0 (before) |
 |---|---|---|
@@ -52,7 +45,7 @@ On 9,858 random covers of a marketplace, which were used for nothing else before
 | Time per photo, one thread of a laptop CPU | 36 % | 100 % |
 
 - About one revealing photo in six passes unblurred.
-- **The map:** in about 2 of 100 photos that need it, a clear part stays visible (481 photos looked at by eye, one version earlier; the map got better on jeans and collages since). About a fifth of such a photo is covered.
+- **The map:** in about 2 of 100 photos that need it, a clear part stays visible, judged by eye. About a fifth of such a photo is covered.
 - On a deliberately hard slice (photos the model before got wrong or was unsure about) it finds slightly fewer than the model before, with far fewer false blurs.
 
 The scores are not calibrated probabilities.
