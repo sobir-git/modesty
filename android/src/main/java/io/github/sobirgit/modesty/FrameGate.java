@@ -111,6 +111,9 @@ final class FrameGate implements GlEffect {
   private volatile int jumps;
   private volatile boolean closed;
 
+  /** Where the video ends, once the player knows it. */
+  volatile long endUs = Long.MAX_VALUE;
+
   /** For tests and measurements. */
   volatile int drawn;
 
@@ -365,14 +368,17 @@ final class FrameGate implements GlEffect {
           since = now;
           forget();
         }
+        // Nothing comes after the last frame, so the model sees it too.
+        boolean end = last != Long.MIN_VALUE && atUs + (atUs - last) * 3 / 2 >= endUs;
         last = atUs;
         GlTextureInfo mine = free.remove();
         GlUtil.focusFramebufferUsingCurrentContext(mine.fboId, width, height);
         draw(copy, frame.texId);
         input.onInputFrameProcessed(frame);
-        boolean check = newest == null || atUs >= next;
+        boolean check = newest == null || atUs >= next || end;
         if (check) check(mine.texId, atUs);
         waiting.add(new Frame(mine, atUs, newest, check));
+        if (end) due(newest);
         pump();
       } catch (GlUtil.GlException | RuntimeException e) {
         fail(e);
@@ -433,7 +439,7 @@ final class FrameGate implements GlEffect {
     }
 
     /** The answer waits for the next check, unless none can come: no room, or no more frames. */
-    private void askNow(Check c) {
+    private void askNow(Check c) throws GlUtil.GlException {
       boolean full = waiting.size() + given.size() >= FRAMES;
       if (!given.isEmpty()) return;
       long quiet = (System.nanoTime() - arrived) / 1_000_000;
@@ -441,6 +447,18 @@ final class FrameGate implements GlEffect {
         later(ALONE_MS - quiet + 1);
         return;
       }
+      // No more frames come, and the model has not seen the newest one: now it does.
+      Frame f = waiting.peekLast();
+      if (!full && f.check == c && !f.first) {
+        waiting.removeLast();
+        check(f.picture.texId, f.atUs);
+        waiting.add(new Frame(f.picture, f.atUs, newest, true));
+      } else {
+        due(c);
+      }
+    }
+
+    private void due(Check c) {
       c.due = true;
       listener.onDue(c.token);
     }

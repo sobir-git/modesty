@@ -57,6 +57,32 @@ void main() {
     expect(t.on, isFalse);
   });
 
+  test('fast movement is no new scene: the blur goes on when the model hesitates', () {
+    // The same floor, but the legs are somewhere else: different enough for a cut.
+    Uint8List legs(int x) => Uint8List.fromList([
+          for (var v = 0; v < 40; v++)
+            for (var u = 0; u < 40; u++) (u - x).abs() < 4 ? 250 : u * 3,
+        ]);
+    void look(double? score, Uint8List grey, {int part = 10}) {
+      t.add(VideoCheck(
+          at: Duration(milliseconds: at),
+          grey: grey,
+          score: score,
+          map: score == null ? null : _map((u, v) => _square(u, v, part))));
+      at += 250;
+    }
+
+    look(0.9, legs(10));
+    expect(t.looksCloser(legs(16)), isTrue); // the whole model must look
+    look(0.24, legs(16), part: 16);
+    expect(t.on, isTrue);
+    expect(t.cover(last: true).area!.at(16, 20), isTrue); // also when it is the end of the video
+    t.clear();
+    look(0.9, legs(10));
+    look(0.2, _grey(scene: 1)); // nothing like it: another scene, probably harmless
+    expect(t.on, isFalse);
+  });
+
   test('two doubtful checks in a row count, one alone does not', () {
     // A single photo needs 0.34.
     add(0.02);

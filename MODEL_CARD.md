@@ -54,15 +54,15 @@ The scores are not calibrated probabilities.
 
 `ModestVideo` (`lib/src/track.dart`) puts the answers for one scene together. Measured on product videos; the first two lines against a look by eye, and only on videos that did not choose the settings:
 
-| | 0.8.0 | 0.10.0 |
+| | 0.8.0 | 0.10.2 |
 | --- | --- | --- |
-| Immodest time without any blur | 10.5 % | 10.0 % |
-| Harmless time with some blur | 13.0 % | 12.1 % |
+| Immodest time without any blur | 10.5 % | 8.0 % |
+| Harmless time with some blur | 13.0 % | 14.8 % |
 | Blurred area for which the model saw no reason | about half | 21–24 % |
 | Moments in which the blur of a still picture jumps (more than 1 % of the picture) | 28 % | about 9 % |
 | Checks a second | 8 | 4 |
 
-Most of what stays open are people the model does not recognise at all, and no rule about time can add them. With the margin of 0.8.0 gone, about 3 % of the area the model itself marks is open for a moment while people move (1.2 % before). Eight checks a second would leave 9.4 % of the immodest time open, for twice the work. Following the movement with a search between two checks was no better than covering both ends of it.
+Most of what stays open are people the model does not recognise at all, and no rule about time can add them. With the margin of 0.8.0 gone, about 3 % of the area the model itself marks is open for a moment while people move (1.2 % before). Eight checks a second instead of four brought little for twice the work. After a cut from a sensitive scene, the blur goes on unless the model is sure: that took the open time from 10.0 % to 8.0 %, and the harmless time with blur from 12.1 % to 14.8 %. Following the movement with a search between two checks was no better than covering both ends of it.
 
 ### The outline
 

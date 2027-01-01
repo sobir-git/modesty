@@ -68,6 +68,8 @@ final class GatedPlayer: NSObject {
 
   /// The video is higher than wide, or the other way round; nil for a square one.
   private var upright: Bool?
+  /// Where the pictures end.
+  private var endsAt = Int64.max
   private var drawn = 0
   private var drawnAt: Int64 = -1
 
@@ -264,8 +266,10 @@ final class GatedPlayer: NSObject {
     guard at > last else { return }
     // The first ones may come before the player turns them.
     if let upright = upright, upright != (CVPixelBufferGetHeight(buffer) > CVPixelBufferGetWidth(buffer)) { return }
+    // Nothing comes after the last picture, so the model sees it too.
+    let end = last != .min && at + (at - last) * 3 / 2 >= endsAt
     last = at
-    if newest == nil || at >= next {
+    if newest == nil || at >= next || end {
       next = (Int64((Double(at) / Double(Self.every)).rounded(.down)) + 1) * Self.every
       token += 1
       let check = Check(token: token, first: buffer)
@@ -383,6 +387,8 @@ final class GatedPlayer: NSObject {
     else { return }
     guard let track = asset.tracks(withMediaType: .video).first else { return fail(nil) }
     ready = true
+    let range = track.timeRange
+    if range.isValid, range.end.isNumeric { endsAt = Int64(range.end.seconds * 1_000_000) }
     let turn = track.preferredTransform
     // The output gives the pictures as they were filmed. A phone's upright video needs turning.
     if !turn.isIdentity { item.videoComposition = AVMutableVideoComposition(propertiesOf: asset) }

@@ -118,7 +118,16 @@ void main() {
 
   testWidgets('from start to end: 4 checks a second, green never shows', (t) async {
     final starts = <ModestVideoStart>[];
-    final c = ModestVideoController(url: await file('plain.mp4'), filter: filter, muted: false, onStart: starts.add);
+    final looked = <Duration>[];
+    final c = ModestVideoController(
+        url: await file('plain.mp4'),
+        filter: filter,
+        muted: false,
+        onStart: starts.add,
+        sampler: (at, _) {
+          looked.add(at);
+          return null;
+        });
     addTearDown(c.dispose);
     await show(t, c);
     unawaited(c.play());
@@ -141,6 +150,9 @@ void main() {
     expect(eyes.middles.where((m) => !const ['red', 'green', 'blue'].contains(m)), isEmpty);
     expect(eyes.middles.where((m) => m == 'green').length, inInclusiveRange(3, 9));
     expect(c.checks.frames, inInclusiveRange(20, 28));
+    final furthest = looked.reduce((a, b) => a > b ? a : b).inMilliseconds;
+    debugPrint('last look at $furthest ms');
+    expect(furthest, greaterThan(5930)); // the last of its pictures, 5967 ms
     unawaited(c.play());
     await until(t, 'plays again', () => c.playing && c.position.inMilliseconds > 300);
     expect((await screen(t)).$1, 'red');

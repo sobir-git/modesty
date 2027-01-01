@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.2
+
+- Videos: fast movement no longer ends a blur. It looked like a cut to another scene, and a cut forgot what was before. Now the blur goes on after a sensitive picture unless the model is sure that the new one is harmless.
+- The model also sees the last picture of a video, wherever it falls between two checks.
+
 ## 0.10.1
 
 - The round outline of a photo takes the UI thread much less work: 0.3 ms instead of 1.5 ms on a Redmi Note 14. It looks the same.

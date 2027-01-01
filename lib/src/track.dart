@@ -57,7 +57,10 @@ class VideoCover {
 ///   moving person stays covered without a margin.
 /// * The parts come from several checks. Where the picture did not change, the
 ///   blur does not either.
-/// * A cut starts afresh: nothing of the scene before is used.
+/// * A cut starts afresh, and the parts of the scene before are not used. But
+///   somebody who moves fast can look like a cut: after a sensitive picture the
+///   blur goes on unless the model is sure that the new one is harmless, and it
+///   must be surer the more the two look alike.
 ///
 /// The numbers were chosen by measuring (MODEL_CARD.md, "Video").
 class VideoTrack {
@@ -76,6 +79,7 @@ class VideoTrack {
   final double _line;
   double get _start => _line - 0.2;
   double get _keep => _line - 1.5;
+  double get _keepAfterCut => _line - 0.5;
   double get _sure => _line + 1;
 
   static const _harmless = -3.0;
@@ -116,13 +120,13 @@ class VideoTrack {
   /// scene is, or may be, a sensitive one.
   bool looksCloser(Uint8List grey) {
     final b = _before;
-    return (_on || (b != null && b >= _start - 1)) && !_cut(grey);
+    return _on || (b != null && b >= _start - 1 && _cut(grey) == null);
   }
 
-  /// True for another scene: the picture is different, and not only lighter or
-  /// moved a little.
-  bool _cut(Uint8List grey) {
-    if (_all.isEmpty) return true;
+  /// Null: the same scene goes on. Else how much the picture is like the one
+  /// before, at most 1: it is different, and not only lighter or moved a little.
+  double? _cut(Uint8List grey) {
+    if (_all.isEmpty) return -1;
     final a = grey, b = _all.last.grey;
     var diff = 0, sa = 0, sb = 0, aa = 0, bb = 0, ab = 0;
     for (var i = 0; i < _points; i++) {
@@ -134,17 +138,20 @@ class VideoTrack {
       bb += y * y;
       ab += x * y;
     }
-    if (diff / _points <= 12) return false;
+    if (diff / _points <= 12) return null;
     final ma = sa / _points, mb = sb / _points;
     final da = math.sqrt(math.max(0, aa / _points - ma * ma)) + 1;
     final db = math.sqrt(math.max(0, bb / _points - mb * mb)) + 1;
-    return (ab / _points - ma * mb) / (da * db) < 0.8;
+    final alike = (ab / _points - ma * mb) / (da * db);
+    return alike < 0.8 ? alike : null;
   }
 
   /// The next check, in the order of the video.
   void add(VideoCheck c) {
     if (_all.isNotEmpty && c.at <= _all.last.at) clear();
-    c._first = _cut(c.grey);
+    final cut = _cut(c.grey);
+    c._first = cut != null;
+    final goesOn = _on ? (cut != null && cut >= 0.5 ? _keep : _keepAfterCut) : double.infinity;
     if (c._first) {
       _on = false;
       _before = null;
@@ -153,7 +160,7 @@ class VideoTrack {
     final v = score == null ? _harmless : _logit(score);
     final before = _before;
     c._sure = c.unknown || v >= _sure || (before == null ? v >= _start + 0.5 : (before + v) / 2 >= _start);
-    if (c._sure) {
+    if (c._sure || (c._first && v >= goesOn)) {
       _on = true;
       _last = c.at;
     } else if (_on && v >= _keep) {

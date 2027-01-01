@@ -283,6 +283,7 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
   private void tellReady() {
     if (closed || ready || width == 0 || player.getDuration() == C.TIME_UNSET) return;
     ready = true;
+    gate.endUs = player.getDuration() * 1000;
     Map<String, Object> v = new HashMap<>();
     v.put("width", width);
     v.put("height", height);
