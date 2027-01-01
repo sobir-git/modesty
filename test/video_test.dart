@@ -26,6 +26,9 @@ class FakePlayer extends ChangeNotifier implements ModestVideoPlayer {
   /// The answers, by the frame's millisecond.
   final decided = <(int, bool)>[];
 
+  /// The parts to blur that came with each answer.
+  final blurred = <ModestyArea?>[];
+
   /// Like the platform player: a seek lands later than it is asked for.
   bool slowSeek = false;
 
@@ -39,8 +42,9 @@ class FakePlayer extends ChangeNotifier implements ModestVideoPlayer {
   }
 
   void frame(int ms) => onFrame?.call(
-        ModestVideoFrame(Duration(milliseconds: ms), image(rig.scores[ms] ?? 0.1), (show) {
+        ModestVideoFrame(Duration(milliseconds: ms), image(rig.scores[ms] ?? 0.1), (show, [blur]) {
           decided.add((ms, show));
+          blurred.add(blur);
           if (show) _shown = true;
           if (!disposed) notifyListeners();
         }, copy: () async {
@@ -260,6 +264,40 @@ void main() {
     expect(p.decided.where((d) => !d.$2).map((d) => d.$1), [1000, 1500]);
     expect(rig.results.map((r) => r.obscured), [false, true]);
     expect((c.checks.frames, c.checks.flagged), (7, 2));
+  });
+
+  testWidgets('known parts are blurred in the picture, with a margin and the check before; then half a second more',
+      (t) async {
+    final runtime = FakeRuntime();
+    final rig = Rig(scores: {125: 0.9, 250: 0.9, 1000: 0.9, 1125: 0.9}, runtime: runtime);
+    final c = rig.controller();
+    addTearDown(c.dispose);
+    await t.pumpWidget(_app(c));
+    await c.play();
+    final p = rig.players.single;
+    Future<void> check(int ms, int? x) async {
+      runtime.area = x == null ? null : areaOf((u, v) => u == x && v == 20);
+      p.frame(ms);
+      await t.pumpAndSettle();
+      expect(p.decided.last, (ms, !c.obscured), reason: '$ms ms');
+      expect(find.byType(ModestBlur), c.obscured ? findsOneWidget : findsNothing, reason: '$ms ms');
+    }
+
+    await check(125, 10);
+    expect(p.blurred.last, areaOf((x, y) => x >= 9 && x <= 11 && y >= 19 && y <= 21));
+    await check(250, 12); // it moved
+    final both = areaOf((x, y) => x >= 9 && x <= 13 && y >= 19 && y <= 21);
+    expect(p.blurred.last, both);
+    expect((c.partly, c.obscured), (true, false));
+    await check(625, 12); // safe, but a moment ago it was not
+    expect(p.blurred.last, both);
+    await check(750, 12);
+    expect((p.blurred.last, c.partly), (null, false));
+    await check(1000, 30); // what was found long before does not count
+    expect(p.blurred.last, areaOf((x, y) => x >= 29 && x <= 31 && y >= 19 && y <= 21));
+    await check(1125, null); // nobody knows where: everything
+    expect((c.partly, c.obscured), (false, true));
+    expect((c.checks.flagged, c.checks.partly), (4, 3));
   });
 
   test('the sampler is asked about each new frame, and gets only the pictures it wants, asked for before the verdict',

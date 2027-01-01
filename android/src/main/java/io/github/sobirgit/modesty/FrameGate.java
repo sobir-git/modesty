@@ -15,9 +15,10 @@ import androidx.media3.effect.GlShaderProgram;
 import java.nio.ByteBuffer;
 
 /**
- * The only way from the decoder to the screen. Four times in a second of video it holds one frame back,
+ * The only way from the decoder to the screen. Eight times in a second of video it holds one frame back,
  * gives a small copy of it to the model, and draws it (and the frames up to the next check) only after
- * the answer "safe". Until then, and after "sensitive", the last approved picture stays. Sound goes on.
+ * the answer "safe". With the answer may come the parts to blur in all these frames. Until then, and
+ * after "sensitive", the last approved picture stays. Sound goes on.
  *
  * <p>The frame waits on the video's drawing thread, which works a little ahead of the screen: a check
  * that is quick enough is not seen at all.
@@ -48,7 +49,17 @@ final class FrameGate implements GlEffect {
   }
 
   static final int SIDE = 160;
-  static final long EVERY_US = 250_000;
+
+  /** Between two checks; the second one on a phone where a check takes longer than {@link #SLOW_MS}. */
+  static final long EVERY_US = 125_000, EVERY_SLOW_US = 250_000;
+
+  private static final long SLOW_MS = 60;
+
+  /** The side of the map of parts to blur: one byte for each point, 255 = blur, the top row first. */
+  static final int MAP = 40;
+
+  /** The side of the softened picture: it has no detail. */
+  private static final int SOFT = 80;
 
   /** The longer side of a copy ({@link #copy}). */
   private static final int COPY_SIDE = 1280;
@@ -60,6 +71,7 @@ final class FrameGate implements GlEffect {
   private final Object lock = new Object();
   private int token;
   private Boolean answer;
+  private byte[] answerBlur;
   private boolean answered;
   private boolean asking;
   private int copyOf;
@@ -94,10 +106,13 @@ final class FrameGate implements GlEffect {
     }
   }
 
-  void decide(int token, boolean safe) {
+  void decide(int token, boolean safe, byte[] blur) {
     synchronized (lock) {
       if (token != this.token) return;
-      answer = safe;
+      // A map that is not one: nobody knows the parts.
+      boolean map = blur == null || blur.length == MAP * MAP;
+      answer = safe && map;
+      answerBlur = answer ? blur : null;
       lock.notifyAll();
     }
   }
@@ -123,6 +138,7 @@ final class FrameGate implements GlEffect {
       if (closed || jumps != since) return false;
       mine = ++token;
       answer = null;
+      answerBlur = null;
       asking = true;
     }
     listener.onHeld(mine, atUs, rgba);
@@ -144,6 +160,12 @@ final class FrameGate implements GlEffect {
     }
   }
 
+  private byte[] takeBlur() {
+    synchronized (lock) {
+      return answerBlur;
+    }
+  }
+
   @Override
   public GlShaderProgram toGlShaderProgram(Context context, boolean useHdr) throws VideoFrameProcessingException {
     if (useHdr) throw new VideoFrameProcessingException("HDR video is not supported");
@@ -161,16 +183,37 @@ final class FrameGate implements GlEffect {
 
     /** 4 x 4 samples for each pixel of the small copy: one alone would skip most of the picture. */
     private static final String SHRINK =
-        "precision highp float; varying vec2 at; uniform sampler2D frame;"
+        "precision highp float; varying vec2 at; uniform sampler2D frame; uniform float size;"
             + "void main() { vec3 sum = vec3(0.0);"
             + "for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++)"
-            + "sum += texture2D(frame, at + (vec2(float(x), float(y)) - 1.5) / " + (4 * SIDE) + ".0).rgb;"
+            + "sum += texture2D(frame, at + (vec2(float(x), float(y)) - 1.5) / size).rgb;"
             + "gl_FragColor = vec4(sum / 16.0, 1.0); }";
 
-    private final GlProgram copy, shrink;
+    /** Half of a soft blur: across or down. Two small steps, because a large program takes long to get ready. */
+    private static final String SOFTEN =
+        "precision highp float; varying vec2 at; uniform sampler2D frame; uniform vec2 sigma;"
+            + "void main() { vec3 sum = vec3(0.0); float all = 0.0;"
+            + "for (int i = -4; i <= 4; i++) { float d = float(i) * 0.55; float w = exp(-0.5 * d * d); all += w;"
+            + "sum += w * texture2D(frame, at + d * sigma).rgb; }"
+            + "gl_FragColor = vec4(sum / all, 1.0); }";
+
+    /** The small pictures have the top row first, the frame has it last. */
+    private static final String PARTS =
+        "precision highp float; varying vec2 at; uniform sampler2D frame; uniform sampler2D soft; uniform sampler2D map;"
+            + "void main() { vec2 down = vec2(at.x, 1.0 - at.y);"
+            + "float hide = min(1.0, 2.0 * texture2D(map, down).r);"
+            + "gl_FragColor = vec4(mix(texture2D(frame, at).rgb, texture2D(soft, down).rgb, hide), 1.0); }";
+
+    private final GlProgram copy, shrink, soften, parts;
     private final ByteBuffer pixels = ByteBuffer.allocateDirect(SIDE * SIDE * 4);
     private final int[] output = new int[1];
     private int small, smallFbo;
+
+    /** For blurred parts: the small copy made smaller, that one softened across, then down, and the map. */
+    private int less, lessFbo, half, halfFbo, soft, softFbo, map;
+
+    private byte[] blur;
+    private long every = EVERY_US;
     private int width, height;
     private int since = -1;
     private long next = Long.MIN_VALUE, last = Long.MIN_VALUE;
@@ -180,9 +223,18 @@ final class FrameGate implements GlEffect {
       super(/* useHighPrecisionColorComponents= */ false, /* texturePoolCapacity= */ 1);
       try {
         copy = program(COPY, 0);
-        shrink = program(SHRINK, 1);
+        shrink = program(SHRINK, 0);
+        soften = program(SOFTEN, 0);
+        parts = program(PARTS, 0);
         small = GlUtil.createTexture(SIDE, SIDE, false);
         smallFbo = GlUtil.createFboForTexture(small);
+        less = GlUtil.createTexture(MAP, MAP, false);
+        lessFbo = GlUtil.createFboForTexture(less);
+        half = GlUtil.createTexture(SOFT, SOFT, false);
+        halfFbo = GlUtil.createFboForTexture(half);
+        soft = GlUtil.createTexture(SOFT, SOFT, false);
+        softFbo = GlUtil.createFboForTexture(soft);
+        map = GlUtil.createTexture(MAP, MAP, false);
       } catch (GlUtil.GlException e) {
         throw new VideoFrameProcessingException(e);
       }
@@ -225,18 +277,60 @@ final class FrameGate implements GlEffect {
         }
         last = atUs;
         if (atUs >= next) {
-          approved = ask(now, atUs, shrink(frame));
-          next = (Math.floorDiv(atUs, EVERY_US) + 1) * EVERY_US;
+          byte[] rgba = shrink(frame);
+          boolean first = !answered;
+          long asked = System.nanoTime();
+          approved = ask(now, atUs, rgba);
+          if (!first) every = (System.nanoTime() - asked) / 1_000_000 > SLOW_MS ? EVERY_SLOW_US : EVERY_US;
+          next = (Math.floorDiv(atUs, every) + 1) * every;
+          blur = approved ? takeBlur() : null;
+          if (blur != null) upload(blur);
           int wanted = takeCopy();
           if (wanted != 0) listener.onCopied(wanted, closed ? null : whole(frame));
         }
         if (!approved || closed || jumps != now) return;
-        draw(copy, frame);
+        if (blur == null) draw(copy, frame);
+        else drawParts(frame);
         drawn++;
         drawnAtUs = atUs;
       } catch (GlUtil.GlException e) {
         throw new VideoFrameProcessingException(e, atUs);
       }
+    }
+
+    private void upload(byte[] blur) throws GlUtil.GlException {
+      GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, map);
+      GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1);
+      GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, MAP, MAP, 0, GLES20.GL_LUMINANCE,
+          GLES20.GL_UNSIGNED_BYTE, ByteBuffer.wrap(blur));
+      GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4);
+      GlUtil.checkGlError();
+    }
+
+    /** The frame with the parts of the map blurred. */
+    private void drawParts(int frame) throws GlUtil.GlException {
+      GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, output, 0);
+      try {
+        GlUtil.focusFramebufferUsingCurrentContext(smallFbo, SIDE, SIDE);
+        shrinkTo(SIDE, 1, frame);
+        GlUtil.focusFramebufferUsingCurrentContext(lessFbo, MAP, MAP);
+        shrinkTo(MAP, 0, small);
+        // As strong on every shape of picture.
+        float sigma = Math.max(width, height) / 28f;
+        GlUtil.focusFramebufferUsingCurrentContext(halfFbo, SOFT, SOFT);
+        soften.setFloatsUniform("sigma", new float[] {sigma / width, 0});
+        draw(soften, less);
+        GlUtil.focusFramebufferUsingCurrentContext(softFbo, SOFT, SOFT);
+        soften.setFloatsUniform("sigma", new float[] {0, sigma / height});
+        draw(soften, half);
+      } finally {
+        GlUtil.focusFramebufferUsingCurrentContext(output[0], width, height);
+      }
+      parts.use();
+      parts.setSamplerTexIdUniform("soft", soft, 1);
+      parts.setSamplerTexIdUniform("map", map, 2);
+      draw(parts, frame);
     }
 
     /** The player has copied this program's picture into the texture. Before, the texture is still black. */
@@ -254,7 +348,7 @@ final class FrameGate implements GlEffect {
       byte[] rgba = new byte[SIDE * SIDE * 4];
       try {
         GlUtil.focusFramebufferUsingCurrentContext(smallFbo, SIDE, SIDE);
-        draw(shrink, frame);
+        shrinkTo(SIDE, 1, frame);
         pixels.clear();
         GLES20.glReadPixels(0, 0, SIDE, SIDE, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels);
         GlUtil.checkGlError();
@@ -295,6 +389,12 @@ final class FrameGate implements GlEffect {
       }
     }
 
+    private void shrinkTo(int side, float flip, int from) throws GlUtil.GlException {
+      shrink.setFloatUniform("size", 4f * side);
+      shrink.setFloatUniform("flip", flip);
+      draw(shrink, from);
+    }
+
     private void draw(GlProgram p, int frame) throws GlUtil.GlException {
       p.use();
       p.setSamplerTexIdUniform("frame", frame, /* texUnitIndex= */ 0);
@@ -316,8 +416,10 @@ final class FrameGate implements GlEffect {
       try {
         copy.delete();
         shrink.delete();
-        GlUtil.deleteFbo(smallFbo);
-        GlUtil.deleteTexture(small);
+        soften.delete();
+        parts.delete();
+        for (int fbo : new int[] {smallFbo, lessFbo, halfFbo, softFbo}) GlUtil.deleteFbo(fbo);
+        for (int texture : new int[] {small, less, half, soft, map}) GlUtil.deleteTexture(texture);
       } catch (GlUtil.GlException e) {
         throw new VideoFrameProcessingException(e);
       }

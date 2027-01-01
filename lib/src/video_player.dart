@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:video_player/video_player.dart';
 
+import 'area.dart';
 import 'model.dart';
 
 /// A frame that the player holds back until [decide] is called.
@@ -19,8 +20,9 @@ class ModestVideoFrame {
   final Uint8List rgba;
 
   /// True: the player shows it, and what follows until the next frame that it
-  /// holds back. False: the last approved picture stays.
-  final void Function(bool show) decide;
+  /// holds back. With an area, that part of all these pictures is blurred.
+  /// False: the last approved picture stays.
+  final void Function(bool show, [ModestyArea? blur]) decide;
 
   /// The whole frame as a JPEG (its longer side at most 1280 px), or null when
   /// that did not work. Call it before [decide]; it does not hold up the
@@ -30,8 +32,8 @@ class ModestVideoFrame {
 
 /// The player a [ModestVideoController] drives; tests pass a fake.
 ///
-/// It shows nothing that was not approved: four times in a second of video it
-/// gives a frame to [onFrame] and waits for the answer. Sound and time go on
+/// It shows nothing that was not approved: eight times in a second of video
+/// (four on a phone where a check takes long) it gives a frame to [onFrame] and waits for the answer. Sound and time go on
 /// meanwhile.
 ///
 /// [setLooping], [setVolume], [play] and [pause] may be called before
@@ -179,7 +181,8 @@ class PlatformModestPlayer extends ChangeNotifier implements ModestVideoPlayer {
         _drawn = values['drawn'] as int;
       case 'frame':
         final token = values['token'] as int;
-        void decide(bool show) => _call('decide', {'token': token, 'safe': show}).ignore();
+        void decide(bool show, [ModestyArea? blur]) =>
+            _call('decide', {'token': token, 'safe': show, if (show && blur != null) 'blur': blur.bytes}).ignore();
         final onFrame = this.onFrame;
         if (onFrame == null) return decide(false);
         onFrame(ModestVideoFrame(Duration(microseconds: values['at'] as int), values['rgba'] as Uint8List, decide,

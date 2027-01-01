@@ -63,6 +63,27 @@ class ModestyArea {
   ModestyArea operator |(ModestyArea other) =>
       ModestyArea._(Uint8List.fromList([for (var i = 0; i < _bits.length; i++) _bits[i] | other._bits[i]]));
 
+  /// With a margin of one point on every side: what it covers may have moved
+  /// since.
+  ModestyArea get grown {
+    final bits = Uint8List(_bits.length);
+    for (var i = 0; i < size * size; i++) {
+      if (_bits[i >> 3] & (1 << (i & 7)) == 0) continue;
+      final x = i % size, y = i ~/ size;
+      for (var v = y == 0 ? 0 : y - 1; v <= y + 1 && v < size; v++) {
+        for (var u = x == 0 ? 0 : x - 1; u <= x + 1 && u < size; u++) {
+          final j = v * size + u;
+          bits[j >> 3] |= 1 << (j & 7);
+        }
+      }
+    }
+    return ModestyArea._(bits);
+  }
+
+  /// One byte for each point, row by row from the top: 255 to obscure, else 0.
+  Uint8List get bytes =>
+      Uint8List.fromList([for (var i = 0; i < size * size; i++) _bits[i >> 3] & (1 << (i & 7)) != 0 ? 255 : 0]);
+
   /// The points row by row, neighbours in a row together.
   void runs(void Function(int x, int y, int length) each) {
     for (var y = 0; y < size; y++) {

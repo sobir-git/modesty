@@ -74,7 +74,10 @@ public final class ModestyPlugin implements FlutterPlugin, MethodChannel.MethodC
         p.looping(Boolean.TRUE.equals(call.argument("looping")));
         break;
       case "decide":
-        p.decide(((Number) call.argument("token")).intValue(), Boolean.TRUE.equals(call.argument("safe")));
+        p.decide(
+            ((Number) call.argument("token")).intValue(),
+            Boolean.TRUE.equals(call.argument("safe")),
+            call.argument("blur"));
         break;
       case "copy":
         p.copy(((Number) call.argument("token")).intValue(), result::success);

@@ -18,6 +18,9 @@ class Eyes implements ModestyRuntime {
   final seen = <Uint8List>[];
   Completer<void>? gate;
 
+  /// Red is sensitive then, in this part.
+  ModestyArea? inRed;
+
   static String colour(Uint8List rgba, int x, int y) {
     final i = (y * 160 + x) * 4;
     final [r, g, b, _] = rgba.sublist(i, i + 4);
@@ -34,7 +37,9 @@ class Eyes implements ModestyRuntime {
   Future<ModestyScore> run(Uint8List input) async {
     seen.add(input);
     await gate?.future;
-    return ModestyScore(colour(input, 80, 80) == 'green' ? 0.9 : 0.1, 1000);
+    final middle = colour(input, 80, 80);
+    if (inRed != null && middle == 'red') return ModestyScore(0.9, 1000, area: inRed);
+    return ModestyScore(middle == 'green' ? 0.9 : 0.1, 1000);
   }
 
   @override
@@ -88,8 +93,8 @@ void main() {
 
   PlatformModestPlayer player(ModestVideoController c) => c.player! as PlatformModestPlayer;
 
-  /// What is on the screen in the middle of the video, and at its top left.
-  Future<(String, String)> screen(WidgetTester t) async {
+  /// What is on the screen at some places of its 200 x 200.
+  Future<List<String>> screenAt(WidgetTester t, List<(int, int)> places) async {
     await t.pump(const Duration(milliseconds: 100));
     final box = t.renderObject<RenderRepaintBoundary>(find.byKey(view));
     final picture = await box.toImage();
@@ -100,10 +105,16 @@ void main() {
       return Eyes.colour(px, 0, 0);
     }
 
-    return (at(100, 100), at(12, 12));
+    return [for (final (x, y) in places) at(x, y)];
   }
 
-  testWidgets('from start to end: 4 checks a second, green never shows', (t) async {
+  /// What is on the screen in the middle of the video, and at its top left.
+  Future<(String, String)> screen(WidgetTester t) async {
+    final at = await screenAt(t, [(100, 100), (12, 12)]);
+    return (at[0], at[1]);
+  }
+
+  testWidgets('from start to end: 8 checks a second, green never shows', (t) async {
     final starts = <ModestVideoStart>[];
     final c = ModestVideoController(url: await file('plain.mp4'), filter: filter, muted: false, onStart: starts.add);
     addTearDown(c.dispose);
@@ -116,6 +127,7 @@ void main() {
     await until(t, 'blurred at green', () => c.obscured);
     expect(c.position.inMilliseconds, inInclusiveRange(1700, 2700));
     final drawn = player(c).drawn;
+    debugPrint('$drawn pictures in two seconds');
     expect((await screen(t)).$1, 'white'); // the cover
     await until(t, 'back after green', () => !c.obscured);
     expect(player(c).drawn, greaterThanOrEqualTo(drawn));
@@ -125,12 +137,40 @@ void main() {
     expect((c.playing, c.position), (false, Duration.zero));
     expect((await screen(t)).$1, 'white'); // the cover
     expect(eyes.middles.where((m) => !const ['red', 'green', 'blue'].contains(m)), isEmpty);
-    expect(eyes.middles.where((m) => m == 'green').length, inInclusiveRange(3, 5));
-    expect(c.checks.frames, inInclusiveRange(20, 26));
+    expect(eyes.middles.where((m) => m == 'green').length, inInclusiveRange(3, 9));
+    expect(c.checks.frames, inInclusiveRange(20, 52)); // 4 a second where a check is slow
     unawaited(c.play());
     await until(t, 'plays again', () => c.playing && c.position.inMilliseconds > 300);
     expect((await screen(t)).$1, 'red');
   });
+
+  // The white square ends at 50, 50 on the screen.
+  const rightEdge = [(47, 12), (52, 12)], rest = [(12, 45), (12, 57), (100, 100), (150, 190)];
+  for (final name in ['plain.mp4', 'turned.mp4']) {
+    testWidgets('only the given part is blurred, at its place: $name', (t) async {
+      bool there(int x, int y) => x >= 7 && x <= 13 && y <= 6;
+      eyes.inRed = ModestyArea.fromMap([
+        for (var y = 0; y < 40; y++)
+          for (var x = 0; x < 40; x++) there(x, y) ? 1.0 : 0.0,
+      ]);
+      final c = ModestVideoController(url: await file(name), filter: filter);
+      addTearDown(c.dispose);
+      await show(t, c);
+      await c.play();
+      await until(t, 'plays', () => c.playing && c.position.inMilliseconds > 300);
+      expect((c.partly, c.obscured), (true, false));
+      final seen = await screenAt(t, [...rightEdge, ...rest]); // one picture: the video goes on
+      debugPrint('$name: $seen');
+      expect(seen.take(2), everyElement(isNot(anyOf('white', 'red'))));
+      expect(seen.skip(2), ['white', 'red', 'red', 'red']);
+      await until(t, 'nobody knows where: the cover', () => c.obscured);
+      expect((await screen(t)).$1, 'white');
+      // Once more: the first blurred picture takes an emulator seconds.
+      final drawn = player(c).drawn;
+      await c.seekTo(Duration.zero);
+      await until(t, 'moves while blurred', () => c.partly && player(c).drawn > drawn + 20);
+    });
+  }
 
   testWidgets('a frame waits for its verdict: nothing shows before the first, then the last picture stays', (t) async {
     final gate = eyes.gate = Completer<void>();

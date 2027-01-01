@@ -14,6 +14,7 @@ class ModestVideoStatus {
     required this.playing,
     required this.started,
     required this.obscured,
+    this.partly = false,
     required this.muted,
     required this.position,
     required this.duration,
@@ -36,8 +37,11 @@ class ModestVideoStatus {
   /// [ModestVideoController.stop].
   final bool started;
 
-  /// The picture at this position is blurred; playback and sound go on.
+  /// The cover hides the picture at this position; playback and sound go on.
   final bool obscured;
+
+  /// The picture shows, with its revealing parts blurred.
+  final bool partly;
   final bool muted;
   final Duration position;
   final Duration duration;
@@ -82,7 +86,8 @@ class ModestVideoLabels {
 ///   image, checked on its own, for example a [ModestImage]) with the
 ///   controls over it. Nothing is fetched before the first tap on play.
 /// - Ready: the streamed video, muted by default, with the controls.
-/// - In a sensitive part: [obscuredBuilder] around the cover (default:
+/// - In a sensitive part: the picture with its revealing parts blurred. When
+///   nobody knows which parts they are: [obscuredBuilder] around the cover (default:
 ///   [ModestBlur]) in place of the picture, while playback, sound and the
 ///   controls go on. With [ModestyFilter.revealObscured] on (debug), the
 ///   picture stays, inside [revealedBuilder].
@@ -147,6 +152,7 @@ class ModestVideo extends StatelessWidget {
             playing: c.playing,
             started: c.started,
             obscured: c.started && c.obscured,
+            partly: c.started && c.partly,
             muted: c.muted,
             position: c.position,
             duration: c.duration,
@@ -172,7 +178,7 @@ class ModestVideo extends StatelessWidget {
                 ),
               ),
             );
-            if (status.obscured && c.filter.revealObscured.value) {
+            if ((status.obscured || status.partly) && c.filter.revealObscured.value) {
               picture = (revealedBuilder ?? _revealed)(context, flagged, picture);
             } else if (status.obscured) {
               // The player holds the last approved picture. It stays under the

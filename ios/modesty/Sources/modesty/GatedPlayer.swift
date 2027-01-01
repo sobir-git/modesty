@@ -5,12 +5,15 @@ import Flutter
 import ImageIO
 import QuartzCore
 
-/// AVPlayer plays the sound and keeps the time; its pictures come here and not to the screen. Four times
+/// AVPlayer plays the sound and keeps the time; its pictures come here and not to the screen. Eight times
 /// in a second of video one of them is held back, and a small copy of it goes to the model. It is shown
-/// (and the pictures up to the next check) only after the answer "safe". Until then, and after
-/// "sensitive", the last approved picture stays. Sound goes on. Main thread only.
+/// (and the pictures up to the next check) only after the answer "safe". With the answer may come the
+/// parts to blur in all these pictures. Until then, and after "sensitive", the last approved picture
+/// stays. Sound goes on. Main thread only.
 final class GatedPlayer: NSObject {
-  private static let every: Int64 = 250_000
+  /// Between two checks; the second one on a phone where a check takes longer than `slow` seconds.
+  private static let fastEvery: Int64 = 125_000, slowEvery: Int64 = 250_000
+  private static let slow = 0.06
 
   /// Without an answer a picture counts as sensitive. The first answer may wait for the model to load.
   private static let firstWait = 9.0, wait = 4.0
@@ -39,12 +42,20 @@ final class GatedPlayer: NSObject {
   // The gate.
   private var held: CVPixelBuffer?
   private var heldAt: Int64 = 0
+  private var heldSince = 0.0
+  private var every = GatedPlayer.fastEvery
   private var token = 0
   private var giveUp: DispatchWorkItem?
   private var answered = false, approved = false, shown = false
   private var next = Int64.min, last = Int64.min
   private var drawn = 0
   private var drawnAt: Int64 = -1
+
+  // Parts to blur until the next check, and the order of the pictures: one that is still being painted
+  // must not come after a newer one.
+  private var blur: CIImage?
+  private let painter = Painter()
+  private var order = 0, published = 0, painting = 0
 
   init(
     url: URL, headers: [String: String], textures: FlutterTextureRegistry,
@@ -118,6 +129,7 @@ final class GatedPlayer: NSObject {
     guard !closed else { return }
     drop()
     approved = false
+    published = order
     ended = false
     next = .min
     last = .min
@@ -136,12 +148,15 @@ final class GatedPlayer: NSObject {
     state()
   }
 
-  func decide(token: Int, safe: Bool) {
+  func decide(token: Int, safe: Bool, blur: Data?) {
     guard !closed, token == self.token, let buffer = held else { return }
     drop()
+    if answered { every = CACurrentMediaTime() - heldSince > Self.slow ? Self.slowEvery : Self.fastEvery }
     answered = true
-    approved = safe
-    if safe { show(buffer, at: heldAt) }
+    // A map that is not one: nobody knows the parts.
+    approved = safe && (blur == nil || blur!.count == Painter.map * Painter.map)
+    self.blur = approved ? blur.map(Painter.image) : nil
+    if approved { show(buffer, at: heldAt) }
   }
 
   /// The frame that waits for its answer, as a JPEG. Ask before `decide`.
@@ -214,7 +229,7 @@ final class GatedPlayer: NSObject {
     }
     last = at
     if at >= next {
-      next = (Int64((Double(at) / Double(Self.every)).rounded(.down)) + 1) * Self.every
+      next = (Int64((Double(at) / Double(every)).rounded(.down)) + 1) * every
       guard let rgba = Self.shrink(buffer) else { return approved = false }
       hold(buffer, at: at, rgba: rgba)
     } else if approved {
@@ -226,6 +241,7 @@ final class GatedPlayer: NSObject {
     token += 1
     held = buffer
     heldAt = at
+    heldSince = CACurrentMediaTime()
     let work = DispatchWorkItem { [weak self] in
       self?.approved = false
       self?.drop()
@@ -242,6 +258,26 @@ final class GatedPlayer: NSObject {
   }
 
   private func show(_ buffer: CVPixelBuffer, at: Int64) {
+    order += 1
+    let mine = order
+    guard let blur = blur else { return publish(buffer, mine, at: at) }
+    // On a slow phone rather fewer pictures than late ones.
+    guard painting < 2 else { return }
+    painting += 1
+    let painter = self.painter
+    Painter.queue.async { [weak self] in
+      let painted = autoreleasepool { painter.paint(buffer, hiding: blur) }
+      DispatchQueue.main.async {
+        guard let self = self else { return }
+        self.painting -= 1
+        if let painted = painted { self.publish(painted, mine, at: at) }
+      }
+    }
+  }
+
+  private func publish(_ buffer: CVPixelBuffer, _ mine: Int, at: Int64) {
+    guard !closed, mine > published else { return }
+    published = mine
     picture.set(buffer)
     textures.textureFrameAvailable(textureId)
     drawn += 1
@@ -325,6 +361,69 @@ final class GatedPlayer: NSObject {
         "playing": wanted, "buffering": wanted && player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
         "shown": shown, "drawn": drawn, "drawn_at": drawnAt,
       ])
+  }
+}
+
+/// Blurs parts of a picture, on the GPU. One for each video, and only on its queue.
+private final class Painter {
+  static let queue = DispatchQueue(label: "modesty.blur", qos: .userInteractive)
+
+  /// The side of the map of parts to blur: one byte for each point, 255 = blur, the top row first.
+  static let map = 40
+
+  /// The blur is worked out on a small copy: it has no detail anyway.
+  private static let small: CGFloat = 160
+
+  private static let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+  private var pool: CVPixelBufferPool?
+  private var size = (0, 0)
+
+  static func image(_ map: Data) -> CIImage {
+    CIImage(
+      bitmapData: map, bytesPerRow: Self.map, size: CGSize(width: Self.map, height: Self.map), format: .L8,
+      colorSpace: nil)
+  }
+
+  /// Nil when it did not work: then the picture before stays.
+  func paint(_ buffer: CVPixelBuffer, hiding map: CIImage) -> CVPixelBuffer? {
+    guard let to = empty(CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer)) else { return nil }
+    let from = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
+    let all = from.extent
+    let scale = min(1, Self.small / max(all.width, all.height))
+    let soft = from.clampedToExtent()
+      .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+      .applyingGaussianBlur(sigma: Double(max(all.width, all.height) * scale / 28))
+      .transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+      .cropped(to: all)
+    let twice = CIVector(x: 2, y: 0, z: 0, w: 0)
+    let mask = map.clampedToExtent()
+      .transformed(by: CGAffineTransform(scaleX: all.width / CGFloat(Self.map), y: all.height / CGFloat(Self.map)))
+      .cropped(to: all)
+      .applyingFilter("CIColorMatrix", parameters: ["inputRVector": twice, "inputGVector": twice, "inputBVector": twice])
+      .applyingFilter("CIColorClamp")
+    let painted = soft.applyingFilter(
+      "CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: from, kCIInputMaskImageKey: mask])
+    CVBufferPropagateAttachments(buffer, to)
+    Self.context.render(painted, to: to, bounds: all, colorSpace: nil)
+    return to
+  }
+
+  private func empty(_ width: Int, _ height: Int) -> CVPixelBuffer? {
+    if pool == nil || size != (width, height) {
+      size = (width, height)
+      pool = nil
+      let like: [String: Any] = [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+        kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+        kCVPixelBufferMetalCompatibilityKey as String: true,
+      ]
+      CVPixelBufferPoolCreate(nil, nil, like as CFDictionary, &pool)
+    }
+    guard let pool = pool else { return nil }
+    var buffer: CVPixelBuffer?
+    CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+    return buffer
   }
 }
 

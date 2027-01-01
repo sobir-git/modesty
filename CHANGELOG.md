@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- **Videos: only the revealing parts are blurred**, by the player itself on the GPU, so the blur always belongs to the picture under it. `ModestVideoController.partly` tells when. The parts of two checks count together, with a small margin, because people move in between, and the blur stays half a second after the last sensitive frame. When nobody knows which parts, the cover hides the whole picture as before (`obscured`). `ModestVideoController(parts: false)` always hides the whole picture.
+- Videos are checked 8 times a second instead of 4, so a new scene is caught in half the time. On a phone where a check takes longer than 60 ms it stays at 4.
+- New `ModestVideoChecks.partly`, `ModestVideoStatus.partly`, `ModestyArea.grown` and `ModestyArea.bytes`.
+- Breaking: `ModestVideoFrame.decide` takes the parts to blur as a second, optional value. A `ModestVideoPlayer` of your own must blur them.
+
 ## 0.7.2
 
 - Blurring the parts of a picture is drawn on the GPU and stays there. On a Redmi Note 14 the app's own work falls from 7 / 30 / 57 ms to 0.2 / 1 / 1.4 ms for a picture 400 / 800 / 1440 pixels wide, and the finished picture is there after 6 / 12 / 16 ms. It looks the same.

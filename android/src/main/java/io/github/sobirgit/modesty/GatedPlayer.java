@@ -138,8 +138,8 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
     state();
   }
 
-  void decide(int token, boolean safe) {
-    gate.decide(token, safe);
+  void decide(int token, boolean safe, byte[] blur) {
+    gate.decide(token, safe, blur);
   }
 
   /** The frame that waits for its answer, as a JPEG. Ask before {@link #decide}. */

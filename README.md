@@ -122,7 +122,7 @@ ModestyFilter(
 
 ## Video
 
-`ModestVideo` plays a network video and blurs its sensitive parts, found with the same model. It was made for product videos (an mp4 of a few MB on a marketplace CDN).
+`ModestVideo` plays a network video and blurs the revealing parts of its pictures, found with the same model. It was made for product videos (an mp4 of a few MB on a marketplace CDN).
 
 ```dart
 final video = ModestVideoController(url: product.videoUrl);   // in initState; dispose() it later
@@ -136,9 +136,9 @@ ModestVideo(
 
 - **Nothing is fetched before play.** The widget shows your cover with a play button. The first `play()` (a tap, or your own call) opens the video.
 - **Everything is checked on the phone**, like the images.
-- **Nothing unchecked is shown.** The package has its own player (ExoPlayer on Android, AVPlayer on iOS). Four times in a second of video it holds one frame back, gives a small copy of it to the model, and shows it only after the model approved it. The video is downloaded and decoded once, and the picture moves as soon as the first frame is approved.
-- **Only the sensitive parts are blurred.** During them the cover is shown through `obscuredBuilder` (default `ModestBlur`) over the picture; playback, sound and controls go on, and the picture comes back with the second approved frame. `controller.obscured` says whether it is blurred now.
-- **A phone that is slow to check** shows the last approved picture a little longer, while the sound goes on; a check without an answer counts as sensitive after 4 seconds (9 for the first one). `controller.checks` counts the frames, the sensitive ones, and how long the picture stood still for checks. Frames between two checks follow the last verdict, so something sensitive can show for less than 0.25 s.
+- **Nothing unchecked is shown.** The package has its own player (ExoPlayer on Android, AVPlayer on iOS). Eight times in a second of video (four on a phone where a check takes longer than 60 ms) it holds one frame back, gives a small copy of it to the model, and shows it, and the frames up to the next check, only after the answer. The video is downloaded and decoded once, and the picture moves as soon as the first frame is approved.
+- **Only the revealing parts are blurred**, when the model knows them. The player draws the blur into the picture itself, so it is never late. The parts of the last two checks count together, with a small margin, because people move in between, and the blur stays half a second after the last sensitive frame. When nobody knows which parts, your cover hides the picture, through `obscuredBuilder` (default `ModestBlur`). Playback, sound and controls go on in both cases; `controller.partly` and `controller.obscured` say which one it is now. `ModestVideoController(parts: false)` always does that.
+- **A phone that is slow to check** shows the last approved picture a little longer, while the sound goes on; a check without an answer counts as sensitive after 4 seconds (9 for the first one). `controller.checks` counts the frames, the sensitive ones, and how long the picture stood still for checks. Frames between two checks follow the last verdict, so something sensitive can show for less than 1/8 s (1/4 s on a slow phone).
 - **`shareDownload: true`**: the package downloads the video itself and hands it to the player at `http://127.0.0.1`. A jump back and a second play then need no second download, and `prepare(download: true)` works. On Android the app must allow cleartext traffic to that address, see Setup. When that address cannot be reached, the player reads the URL directly.
 - **`controller.prepare()`** sends a HEAD request when the page opens: a server of your own can get the video ready, and the connection is kept for `shareDownload`. No video is downloaded. **`prepare(download: true)`** (with `shareDownload`) also downloads the first 384 KB once the server has answered 200, opens the player and checks the first frame, so that play starts almost at once: about 0.1 s instead of 0.7 to 1.0 s on a Redmi Note 14 over Wi-Fi, 0.1 s from the server. Only the video prepared last stays open. It costs data for videos that are never played, so ask yourself whether your users pay for it.
 - **Failures.** A video that cannot be opened, breaks, or gives no picture within `openTimeout` goes to `failed`: nothing of it shows, and `play()` tries again. When the model cannot check a frame, the filter's failure policy decides (`obscure` by default). `onResult` gets the first frame's result, and that of the first sensitive frame. With `revealObscured` on (debug), sensitive parts play inside `revealedBuilder`.
@@ -146,7 +146,7 @@ ModestVideo(
 - **A browser-like User-Agent** is sent unless `httpHeaders` has one: some CDNs refuse requests without it.
 - **Muted by default** (`muted: false` to start with sound). **At the end it returns to the cover** (`started` turns false) and the next `play()` starts from the beginning; pass `looping: true` to loop instead. `controller.toggleMute()`, `pause()`, `play()`, `stop()` (back to the cover), `seekTo()`; `phase` (`idle`, `loading`, `ready`, `failed`), `started`, `obscured`, `playing`, `muted`, `position`, `duration`, `result`, `error`. A video that cannot be opened goes to `failed`; `play()` tries again.
 - **One controller, two places.** The caller owns the controller, so the same playback can be shown inline and full screen (one at a time), and paused from outside, for example when a gallery page scrolls away.
-- **Your controls.** `controlsBuilder` gets a `ModestVideoStatus` (phase, loading, playing, started, obscured, muted, position, duration, progress, result, error, and `togglePlay`, `toggleMute`, `seek`, `fullscreen`) and draws everything over the cover or the video; `loadingBuilder` draws the waiting state. The defaults are plain Material controls and a spinner. Words for screen readers come from `labels` (`ModestVideoLabels`).
+- **Your controls.** `controlsBuilder` gets a `ModestVideoStatus` (phase, loading, playing, started, obscured, partly, muted, position, duration, progress, result, error, and `togglePlay`, `toggleMute`, `seek`, `fullscreen`) and draws everything over the cover or the video; `loadingBuilder` draws the waiting state. The defaults are plain Material controls and a spinner. Words for screen readers come from `labels` (`ModestVideoLabels`).
 - **Keep frames to improve the model.** `sampler` is asked about each frame the model checked; return a function to get that frame as a JPEG (longer side at most 1280 px), or null. The package only hands it to your app and sends nothing anywhere. If your app sends such frames, tell your users.
 - **Testing:** pass a `playerFactory` to the controller (see `test/video_test.dart`). `example/integration_test` tests the real player on a device, emulator or simulator.
 - **The web** has no such player: a video plays there only while the filter is switched off, otherwise it goes to `failed`.
@@ -174,7 +174,7 @@ and in the manifest `<application android:networkSecurityConfig="@xml/network_se
 - **It makes mistakes in both directions.** Some revealing photos pass. Do not use it as the only safeguard where a miss is unacceptable.
 - **The parts are rough.** The map has 40×40 points. It can leave a part visible, most often small people in collages and unusual poses, and it sometimes covers harmless clothes.
 - **Whole image, 160 px.** The model sees the whole picture shrunk to 160×160. Small details in large collages or very tall description images can be missed.
-- **Animated images:** only the first frame is checked. **Video:** use `ModestVideo`, which checks 4 frames a second: something shorter can be missed.
+- **Animated images:** only the first frame is checked. **Video:** use `ModestVideo`, which checks 8 frames a second: something shorter can be missed.
 
 ## The web
 

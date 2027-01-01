@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'area.dart';
 import 'filter.dart';
 import 'video_feed.dart';
 import 'video_player.dart';
@@ -56,10 +57,13 @@ class ModestVideoStart {
 /// How checking a video went so far ([ModestVideoController.checks]).
 @immutable
 class ModestVideoChecks {
-  const ModestVideoChecks({required this.frames, required this.flagged, required this.late});
+  const ModestVideoChecks({required this.frames, required this.flagged, required this.late, this.partly = 0});
 
   /// Frames checked, and how many of them are sensitive.
   final int frames, flagged;
+
+  /// The sensitive ones that showed with only their revealing parts blurred.
+  final int partly;
 
   /// How long the picture stood still for the model: the part of every check
   /// (after the first one) that took longer than [ModestVideoController.quick].
@@ -102,13 +106,17 @@ typedef ModestVideoSampler = ValueChanged<Uint8List>? Function(Duration at, Mode
 /// playback can be shown inline and full screen, and paused from outside
 /// (for example when a gallery page scrolls away).
 ///
-/// Every picture is approved before it shows: four times in a second of video
-/// the player holds one frame back, and [filter] checks it on the phone. The
-/// picture moves as soon as the first one is checked.
+/// Every picture is approved before it shows: eight times in a second of video
+/// (four on a phone where a check takes long) the player holds one frame back,
+/// and [filter] checks it on the phone. The picture moves as soon as the first
+/// one is checked.
 ///
-/// Only the sensitive parts are blurred ([obscured]): playback and sound go
-/// on, and the picture comes back after them. On a phone that is slow to
-/// check, the last approved picture stands still for that moment.
+/// In a sensitive picture only the revealing parts are blurred ([partly]), by
+/// the player itself, so the blur never comes later than the picture. When
+/// nobody knows which parts, or with [parts] off, the cover hides the picture
+/// until it is safe again ([obscured]). Playback and sound go on.
+/// On a phone that is slow to check, the last approved picture stands still
+/// for that moment.
 class ModestVideoController extends ChangeNotifier {
   ModestVideoController({
     required this.url,
@@ -117,6 +125,7 @@ class ModestVideoController extends ChangeNotifier {
     bool muted = true,
     this.looping = false,
     this.shareDownload = false,
+    this.parts = true,
     this.openTimeout = const Duration(seconds: 30),
     this.onResult,
     this.onStart,
@@ -148,6 +157,10 @@ class ModestVideoController extends ChangeNotifier {
   /// it. The app must allow cleartext traffic to 127.0.0.1 (README).
   final bool shareDownload;
 
+  /// Blur only the revealing parts of a sensitive picture. When false, the
+  /// whole picture is hidden.
+  final bool parts;
+
   /// An opening or a first check that takes longer counts as failed.
   final Duration openTimeout;
 
@@ -169,9 +182,13 @@ class ModestVideoController extends ChangeNotifier {
   /// this long is not seen.
   static const quick = Duration(milliseconds: 100);
 
-  /// After a sensitive frame the picture comes back with the second safe one:
-  /// otherwise it would flash between two sensitive moments.
-  static const _calm = 2;
+  /// After a sensitive frame the blur stays this long: otherwise it would
+  /// flash between two sensitive moments.
+  static const _calm = Duration(milliseconds: 500);
+
+  /// The parts found by the check before still count, when it was this short
+  /// before: a person moves between two checks.
+  static const _memory = Duration(milliseconds: 300);
 
   final ModestyFilter? _filter;
   final ModestVideoPlayerFactory? _newPlayer;
@@ -213,13 +230,23 @@ class ModestVideoController extends ChangeNotifier {
 
   bool _obscured = false;
 
-  /// The video is at a sensitive part. With the filter's debug reveal on,
-  /// [ModestVideo] shows it marked instead of blurred.
+  /// The whole picture is sensitive, or nobody knows which part: the cover
+  /// hides it. With the filter's debug reveal on, [ModestVideo] shows it
+  /// marked instead.
   bool get obscured => _obscured;
 
-  int _frames = 0, _flagged = 0, _safeRun = 0, _jumps = 0;
+  /// What the player blurs now, and what the last check found by itself.
+  ModestyArea? _blur, _found;
+
+  /// The last sensitive frame; null when the blur is over.
+  Duration? _flaggedAt;
+
+  /// The picture shows with its revealing parts blurred.
+  bool get partly => _blur != null;
+
+  int _frames = 0, _flagged = 0, _partly = 0, _jumps = 0;
   Duration _late = Duration.zero;
-  ModestVideoChecks get checks => ModestVideoChecks(frames: _frames, flagged: _flagged, late: _late);
+  ModestVideoChecks get checks => ModestVideoChecks(frames: _frames, flagged: _flagged, late: _late, partly: _partly);
 
   /// Verdicts by place, for a part that plays again.
   final _seen = <Duration, ModestyResult>{};
@@ -345,7 +372,7 @@ class ModestVideoController extends ChangeNotifier {
   /// frame at the new one is enough.
   void _jumped() {
     _jumps++;
-    _safeRun = _calm - 1;
+    _flaggedAt = null;
   }
 
   void _leave() {
@@ -447,6 +474,7 @@ class ModestVideoController extends ChangeNotifier {
     _player = _feed = _first = _opening = null;
     if (first != null && !first.isCompleted) first.completeError(StateError('closed'));
     _obscured = false;
+    _blur = _found = _flaggedAt = null;
     p?.removeListener(_onPlayer);
     p?.onFrame = null;
     await p?.dispose();
@@ -466,18 +494,18 @@ class ModestVideoController extends ChangeNotifier {
     if (known == null) {
       _frames++;
       if (r.obscured) _flagged++;
+      if (r.obscured && parts && r.area != null) _partly++;
       if (!first && watch.elapsed > quick) _late += watch.elapsed - quick;
       if (_jumps == jumps && r.source == ModestySource.model) _sample(f, r);
     }
     if (_jumps != jumps) return;
     _checkedAt ??= _now;
-    // Approved before the blur goes, so there is something to see then.
-    f.decide(!r.obscured || filter.revealObscured.value);
-    _safeRun = r.obscured ? 0 : _safeRun + 1;
-    if (r.obscured) {
-      _obscured = true;
-    } else if (_safeRun >= _calm) {
-      _obscured = false;
+    _judge(f.at, r);
+    // Approved before the cover goes, so there is something to see then.
+    if (filter.revealObscured.value) {
+      f.decide(true);
+    } else {
+      f.decide(!r.obscured || _blur != null, _blur);
     }
     if (_result == null || (r.obscured && !_result!.obscured)) {
       _result = r;
@@ -485,6 +513,23 @@ class ModestVideoController extends ChangeNotifier {
       if (_phase == ModestVideoPhase.ready) onResult?.call(r);
     }
     _onPlayer();
+  }
+
+  /// What to hide from the frame at [at] until the next check.
+  void _judge(Duration at, ModestyResult r) {
+    final before = _flaggedAt;
+    final since = before == null || at < before ? null : at - before;
+    if (r.obscured) {
+      final area = parts ? r.area : null;
+      final moved = since != null && since <= _memory ? _found : null;
+      _blur = area == null ? null : (moved == null ? area : area | moved).grown;
+      _found = area;
+      _obscured = area == null;
+      _flaggedAt = at;
+    } else if (since == null || since >= _calm) {
+      _blur = _found = _flaggedAt = null;
+      _obscured = false;
+    }
   }
 
   void _sample(ModestVideoFrame f, ModestyResult r) {

@@ -58,7 +58,7 @@ The model was trained and its lines chosen on pictures shrunk by Pillow (`BILINE
 
 - Weak points of the map: small people in collages, raised legs, tight jeans in some poses, bare shoulders. It sometimes covers wide trousers and harmless objects.
 - INT8 scores drift slightly from the float model. Images near a line can flip.
-- It was trained on still photos. `ModestVideo` uses its answer for frames too, which was not measured separately, and obscures the whole frame.
+- It was trained on still photos. `ModestVideo` uses its answer and its map for frames too. In product videos in which it found something, moving people left about 2 % of the area it marks uncovered between two checks, and about 1 in 40 of the frames it would blur showed before the next check came.
 - Very tall or very wide images are squashed to a square, so small regions can be missed.
 - Not separately evaluated across skin tones, body types, or children's clothing.
 - Speed is measured on one Android phone only (Redmi Note 14, two threads, median): 3 ms when the front is enough, 13 ms for the full look; MobileOne S0 took 9.5 ms for every photo. Battery use is not measured.
