@@ -1,6 +1,6 @@
 # Model card: modesty MobileNetV4 INT8, in two steps
 
-The model of the Flutter package since 0.7.0. The one before it, MobileOne S0, is still used by the web version: [its card](https://github.com/sobir-git/modesty/blob/90021c45e3b4adc78b33eff1c094e531c0e53deb/MODEL_CARD.md).
+The model of the Flutter package since 0.7.0, and of the web version since 0.10.3. The one before it was MobileOne S0: [its card](https://github.com/sobir-git/modesty/blob/90021c45e3b4adc78b33eff1c094e531c0e53deb/MODEL_CARD.md).
 
 ## Summary
 

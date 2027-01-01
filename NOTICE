@@ -4,7 +4,7 @@ Copyright 2026 Sobir Bobiev
 This product includes software and model weights licensed under the
 Apache License, Version 2.0 (see LICENSE).
 
-The model in the Flutter package (modesty_mnv4_*) uses the MobileNetV4
+The model (modesty_mnv4_*), in the Flutter package and in web/, uses the MobileNetV4
 architecture described in:
   Danfeng Qin et al. "MobileNetV4: Universal Models for the Mobile
   Ecosystem." ECCV 2024.
@@ -12,25 +12,8 @@ Its backbone was initialised from ImageNet-trained weights of the timm
 project (Apache License 2.0, Copyright Ross Wightman) and then trained
 further, so the shipped weights are a modified derivative.
 
-The model of the web version (modesty_mobileone_*) uses the MobileOne
-architecture described in:
-  Pavan Kumar Anasosalu Vasu, James Gabriel, Jeff Zhu, Oncel Tuzel,
-  Anurag Ranjan. "MobileOne: An Improved One millisecond Mobile Backbone."
-  CVPR 2023.
-
 Runtime: TensorFlow Lite through the tflite_flutter package
 (Apache License 2.0, Copyright The TensorFlow Authors).
 
-The MobileOne model's backbone was initialised from Apple's ImageNet-trained
-MobileOne-S0 weights (github.com/apple/ml-mobileone, via timm
-"mobileone_s0.apple_in1k") and then trained further, so the shipped
-weights are a modified derivative. Apple's original notice:
-
-  Copyright (C) 2022 Apple Inc. All Rights Reserved.
-  The Apple Software is provided by Apple on an "AS IS" basis. APPLE
-  MAKES NO WARRANTIES, EXPRESS OR IMPLIED, INCLUDING WITHOUT LIMITATION
-  THE IMPLIED WARRANTIES OF NON-INFRINGEMENT, MERCHANTABILITY AND FITNESS
-  FOR A PARTICULAR PURPOSE, REGARDING THE APPLE SOFTWARE OR ITS USE AND
-  OPERATION ALONE OR IN COMBINATION WITH YOUR PRODUCTS.
-  The name, trademarks, service marks or logos of Apple Inc. are not used
-  to endorse or promote this project.
+Releases before 0.10.3 also carry a MobileOne model, with its own notice in
+their copy of this file.

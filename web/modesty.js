@@ -1,11 +1,14 @@
 /* modesty for the web (Apache-2.0):
-   checks the photos of a page in the visitor's browser and blurs revealing
-   ones. No photo leaves the browser. */
+   checks the photos of a page in the visitor's browser and blurs the
+   revealing parts of them. No photo leaves the browser. */
 (function (root) {
   "use strict";
 
-  var MODEL = "a24577edb523db58"; // the start of the model's SHA-256: a new model forgets old scores
-  var THRESHOLD = 0.455037385225296;
+  var MODEL = "4504ba263f4d1e35"; // the start of the back's SHA-256: a new model forgets old scores
+  var THRESHOLD = 0.342302; // obscure from this score
+  var EARLY = 0.108437; // below this score of the front the photo is harmless, and the back is not asked
+  var PART = 0.15; // a point of the map belongs to a part to obscure
+  var GRID = 40; // points a side of the map
   var STORE = "modesty:" + MODEL, KEEP = 3000;
   var EYE = "M10 5.4 C15.5 4.3 19.6 8 21.6 12 Q20.5 14.4 18.7 15.8 M14 18.6 C8.5 19.7 4.4 16 2.4 12 Q3.5 9.6 5.3 8.2 M9.3 10.1 C7.5 13.2 10.6 16.4 13.8 14.7 M3.6 3.6 L20.4 20.4";
   var LARGEST = 1600; // longer sides are drawn smaller before the check
@@ -33,14 +36,25 @@
     return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
   }
 
-  // The scores of photos checked before, oldest first.
+  // What is known of photos checked before, oldest first: the score, or for
+  // one to obscure [score, its parts].
   function Scores() {
     this.map = new Map();
-    try { this.map = new Map(JSON.parse(localStorage.getItem(STORE) || "[]")); } catch (e) { /* no storage: this page only */ }
+    try {
+      for (var i = localStorage.length - 1; i >= 0; i--) { // what an older model said
+        var name = localStorage.key(i);
+        if (name.indexOf("modesty:") === 0 && name !== STORE) localStorage.removeItem(name);
+      }
+      this.map = new Map(JSON.parse(localStorage.getItem(STORE) || "[]"));
+    } catch (e) { /* no storage: this page only */ }
   }
-  Scores.prototype.get = function (key) { return this.map.get(short(key)); };
-  Scores.prototype.set = function (key, score) {
-    this.map.set(short(key), Math.round(score * 1e4) / 1e4);
+  Scores.prototype.get = function (key) {
+    var v = this.map.get(short(key));
+    return v === undefined ? v : typeof v === "number" ? { score: v } : { score: v[0], parts: v[1] };
+  };
+  Scores.prototype.set = function (key, found) {
+    var score = Math.round(found.score * 1e4) / 1e4;
+    this.map.set(short(key), found.parts ? [score, found.parts] : score);
     var self = this;
     clearTimeout(this.timer);
     this.timer = setTimeout(function () { self.save(); }, 500);
@@ -53,8 +67,8 @@
   };
 
   // Runs in a worker, so that the page never waits for the model.
-  function worker() {
-    var net, load, address;
+  function worker(EARLY) {
+    var net, load, more, address;
     var simd = [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11];
     function start() {
       load = load || fetch(WebAssembly.validate(new Uint8Array(simd)) ? address[0] : address[1]).then(function (r) {
@@ -62,6 +76,23 @@
         return r.arrayBuffer();
       }).then(function (b) { return WebAssembly.instantiate(b); }).then(function (m) { net = m.instance.exports; });
       return load.catch(function (e) { load = null; throw e; }); // the next photo tries again
+    }
+    // The larger half of the model, loaded for the first photo that needs it.
+    function rest() {
+      more = more || fetch(address[2]).then(function (r) {
+        if (!r.ok) throw new Error("http_" + r.status);
+        return r.arrayBuffer();
+      }).then(function (b) {
+        var at = net.back(b.byteLength);
+        if (!at) throw new Error("memory");
+        new Uint8Array(net.memory.buffer, at, b.byteLength).set(new Uint8Array(b));
+        more.ready = true;
+      });
+      return more.catch(function (e) { more = null; throw e; });
+    }
+    function sure(score) {
+      if (!(score >= 0 && score <= 1)) throw new Error("score");
+      return score;
     }
     self.onmessage = function (ev) {
       var d = ev.data;
@@ -73,14 +104,23 @@
           g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.drawImage(d.bitmap, 0, 0, w, h);
           rgba = g.getImageData(0, 0, w, h).data;
         }
-        var at = net.pixels(w, h);
-        if (!at) throw new Error("size");
-        new Uint8Array(net.memory.buffer, at, w * h * 4).set(rgba);
-        var score = net.score(w, h);
-        if (!(score >= 0 && score <= 1)) throw new Error("score");
-        postMessage({ id: d.id, score: score });
+        function look() {
+          var at = net.pixels(w, h);
+          if (!at) throw new Error("size");
+          new Uint8Array(net.memory.buffer, at, w * h * 4).set(rgba);
+          return sure(net.look(w, h));
+        }
+        function parts() {
+          var score = sure(net.more());
+          postMessage({ id: d.id, score: score, map: new Float32Array(net.memory.buffer, net.map(), 1600).slice() });
+        }
+        var score = look();
+        if (score < EARLY) { postMessage({ id: d.id, score: score }); return; }
+        if (more && more.ready) { parts(); return; }
+        // Other photos are checked while it loads, so this one is looked at again.
+        return rest().then(function () { look(); parts(); }, function (e) { e.model = true; throw e; });
       }).catch(function (e) {
-        postMessage({ id: d.id, error: net ? "check" : "model", detail: String(e && e.message || e).slice(0, 60) });
+        postMessage({ id: d.id, error: net && !e.model ? "check" : "model", detail: String(e && e.message || e).slice(0, 60) });
       });
     };
   }
@@ -91,12 +131,10 @@
     return c;
   }
 
-  // The blurred stand-in: the photo at 24 pixels, smoothed, a light wash and
-  // a small crossed-out eye. The page gets this picture in place of the photo.
-  function blurred(img) {
-    var w = img.naturalWidth, h = img.naturalHeight, k = 24 / Math.min(w, h);
-    var sw = Math.max(1, Math.round(Math.min(w * k, 240))), sh = Math.max(1, Math.round(Math.min(h * k, 240)));
-    var small = canvas(sw, sh), g = small.getContext("2d");
+  // The photo at sw x sh pixels, heavily smoothed.
+  function smoothed(img, sw, sh) {
+    var w = img.naturalWidth, h = img.naturalHeight;
+    var small = canvas(sw, sh), g = small.getContext("2d", { willReadFrequently: true });
     g.fillStyle = "#fff"; g.fillRect(0, 0, sw, sh);
     g.imageSmoothingQuality = "high";
     // In halves: some browsers read only a few pixels when they shrink a lot.
@@ -110,6 +148,75 @@
     var pic = g.getImageData(0, 0, sw, sh);
     for (var i = 0; i < 3; i++) { smooth(pic.data, sw, sh, 1, sw, 4); smooth(pic.data, sh, sw, sw, 1, 4); }
     g.putImageData(pic, 0, 0);
+    return small;
+  }
+
+  // The parts of a map as text, a bit for each point; null when there are none.
+  function partsOf(map) {
+    var bytes = new Uint8Array(GRID * GRID / 8), any = false;
+    for (var i = 0; i < map.length; i++) if (map[i] >= PART) { bytes[i >> 3] |= 1 << (i & 7); any = true; }
+    return any ? btoa(String.fromCharCode.apply(null, bytes)) : null;
+  }
+
+  // How strongly to obscure each point, 0 to 255, with a round outline instead
+  // of the steps of the grid; 128 and more is all of it. The same as
+  // ModestyArea.bytes in the Flutter package. Null: unknown parts.
+  function strengths(parts) {
+    var bits, n = GRID, across = new Float32Array(n * n), out = new Uint8Array(n * n), bell = [1, 4, 6, 4, 1], x, y, k, sum;
+    try { bits = atob(parts); } catch (e) { return null; }
+    if (bits.length !== n * n / 8 || !/[^\0]/.test(bits)) return null;
+    var at = function (i) { return bits.charCodeAt(i >> 3) >> (i & 7) & 1; };
+    var inside = function (i) { return Math.max(0, Math.min(n - 1, i)); };
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) {
+      for (sum = 0, k = -2; k <= 2; k++) sum += bell[k + 2] * at(y * n + inside(x + k));
+      across[y * n + x] = sum;
+    }
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) {
+      for (sum = 0, k = -2; k <= 2; k++) sum += bell[k + 2] * across[inside(y + k) * n + x];
+      out[y * n + x] = Math.max(at(y * n + x) ? 102 : 0, Math.min(255, sum - 28));
+    }
+    return out;
+  }
+
+  // The photo with its parts blurred; null when the parts are not known.
+  function partly(img, parts) {
+    var all = parts && strengths(parts);
+    if (!all) return null;
+    // The mask, four times as fine and twice as strong, so that its edge is soft.
+    var n = GRID * 4, patch = canvas(n, n), g = patch.getContext("2d"), mask = g.createImageData(n, n), x, y;
+    var place = function (i) {
+      var v = Math.max(0, Math.min(GRID - 1, (i + 0.5) / 4 - 0.5)), a = Math.floor(v);
+      return [a, Math.min(GRID - 1, a + 1), v - a];
+    };
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) {
+      var r = place(y), c = place(x);
+      var top = all[r[0] * GRID + c[0]] * (1 - c[2]) + all[r[0] * GRID + c[1]] * c[2];
+      var low = all[r[1] * GRID + c[0]] * (1 - c[2]) + all[r[1] * GRID + c[1]] * c[2];
+      mask.data[(y * n + x) * 4 + 3] = Math.min(255, 2 * (top * (1 - r[2]) + low * r[2]));
+    }
+    g.putImageData(mask, 0, 0);
+    // The blur is made small, 76 pixels on the longer side: it has no fine detail.
+    var w = img.naturalWidth, h = img.naturalHeight, k = 76 / Math.max(w, h);
+    g.globalCompositeOperation = "source-in";
+    g.imageSmoothingQuality = "high";
+    g.drawImage(smoothed(img, Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))), 0, 0, n, n);
+    k = Math.min(1, LARGEST / Math.max(w, h));
+    w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
+    var out = canvas(w, h);
+    g = out.getContext("2d");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, w, h);
+    g.imageSmoothingQuality = "high";
+    g.drawImage(img, 0, 0, w, h);
+    g.drawImage(patch, 0, 0, w, h);
+    return out.toDataURL("image/jpeg", 0.9);
+  }
+
+  // The blurred stand-in when nobody knows the parts: the photo at 24 pixels,
+  // smoothed, a light wash and a small crossed-out eye.
+  function blurred(img) {
+    var w = img.naturalWidth, h = img.naturalHeight, k = 24 / Math.min(w, h);
+    var sw = Math.max(1, Math.round(Math.min(w * k, 240))), sh = Math.max(1, Math.round(Math.min(h * k, 240)));
+    var small = smoothed(img, sw, sh), g;
 
     // As large as it is shown, so that the eye is sharp.
     var box = img.getBoundingClientRect(), side = Math.min(box.width || 200, box.height || box.width || 200);
@@ -150,8 +257,8 @@
      crossorigin="anonymous" and an empty data-modesty; the page's style hides
      it until data-modesty says "safe" or "blurred" ("wait": being checked;
      "failed": the photo cannot be read, it stays hidden).
-     options: wasm and wasmOld (the addresses of modesty.wasm and
-     modesty-nosimd.wasm), photos, threshold.
+     options: wasm, wasmOld and back (the addresses of modesty.wasm,
+     modesty-nosimd.wasm and modesty-back.bin), photos, threshold.
      Returns {stats, watch(image)}; watch is for an image added later. */
   function start(options) {
     var scores = new Scores(), limit = options.threshold || THRESHOLD;
@@ -162,8 +269,8 @@
     function helper() {
       if (checker || reason) return checker;
       try {
-        checker = new Worker(URL.createObjectURL(new Blob(["(" + worker + ")()"], { type: "text/javascript" })));
-        checker.postMessage({ address: [options.wasm, options.wasmOld].map(function (a) { return new URL(a, location.href).href; }) });
+        checker = new Worker(URL.createObjectURL(new Blob(["(" + worker + ")(" + EARLY + ")"], { type: "text/javascript" })));
+        checker.postMessage({ address: [options.wasm, options.wasmOld, options.back].map(function (a) { return new URL(a, location.href).href; }) });
         checker.onmessage = function (ev) {
           var job = waiting.get(ev.data.id);
           waiting.delete(ev.data.id);
@@ -180,9 +287,9 @@
     }
 
     function show(img) { img.dataset.modesty = "safe"; stats.safe++; }
-    function cover(img) {
+    function cover(img, parts) {
       try {
-        var src = blurred(img);
+        var src = partly(img, parts) || blurred(img);
         img.dataset.modesty = "blurred";
         img.removeAttribute("srcset");
         img.src = src;
@@ -193,15 +300,15 @@
       stats.failed[why] = (stats.failed[why] || 0) + 1;
       cover(img);
     }
-    function settle(img, group, score) {
-      if (score < limit) { show(img); return; }
+    function settle(img, group, found) {
+      if (found.score < limit) { show(img); return; }
       stats.blurred++;
-      cover(img);
+      cover(img, found.parts);
       if (!group || scores.get(group) !== undefined) return;
       // The same photo in another size, shown before: revealing too.
-      scores.set(group, score);
+      scores.set(group, found);
       document.querySelectorAll('img[data-modesty="safe"]').forEach(function (other) {
-        if (variantKey(other.currentSrc || other.src) === group && other.complete) cover(other);
+        if (variantKey(other.currentSrc || other.src) === group && other.complete) cover(other, found.parts);
       });
     }
 
@@ -218,8 +325,9 @@
         }
         if (answer.error) { fail(img, answer.error); return; }
         if (stats.wait === null) stats.wait = Math.round(performance.now() - began);
-        scores.set(key, answer.score);
-        settle(img, group, answer.score);
+        var found = { score: answer.score, parts: answer.score >= limit && answer.map ? partsOf(answer.map) : null };
+        scores.set(key, found);
+        settle(img, group, found);
       });
       var send = function (bitmap) {
         if (!checker) return;
@@ -243,15 +351,15 @@
     function watch(img) {
       if (img.dataset.modesty) return;
       img.dataset.modesty = "wait";
-      var url = img.currentSrc || img.src, score = known(url, variantKey(url));
-      if (score < limit) { show(img); return; }
-      if (score === undefined) helper(); // the model loads while the photo does
+      var url = img.currentSrc || img.src, found = known(url, variantKey(url));
+      if (found && found.score < limit) { show(img); return; }
+      if (!found) helper(); // the model loads while the photo does
       var ready = function () {
         url = img.currentSrc || img.src;
         var group = variantKey(url);
-        score = known(url, group);
-        if (score === undefined) check(img, url, group);
-        else settle(img, group, score);
+        found = known(url, group);
+        if (!found) check(img, url, group);
+        else settle(img, group, found);
       };
       if (img.complete && img.naturalWidth) ready();
       else {

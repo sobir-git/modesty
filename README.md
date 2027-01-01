@@ -179,7 +179,7 @@ and in the manifest `<application android:networkSecurityConfig="@xml/network_se
 
 ## The web
 
-[`web/`](web/) holds the filter for ordinary web pages, still with the model before this one (MobileOne S0), which obscures whole pictures: `modesty.js` and the model as WebAssembly (`modesty.wasm`, and `modesty-nosimd.wasm` for browsers without SIMD; about 1 MB compressed, one of the two is loaded). It runs in a worker in the visitor's browser; no photo is sent anywhere. Photos only, no video.
+[`web/`](web/) holds the filter for ordinary web pages, with the same model: `modesty.js`, the front of the model as WebAssembly (`modesty.wasm`, or `modesty-nosimd.wasm` for browsers without SIMD; about 0.36 MB compressed) and its back (`modesty-back.bin`, 1.7 MB compressed), which is loaded for the first photo that the front is not sure about. It runs in a worker in the visitor's browser; no photo is sent anywhere. Photos only, no video.
 
 ```html
 <style>
@@ -189,19 +189,19 @@ and in the manifest `<application android:networkSecurityConfig="@xml/network_se
 <img crossorigin="anonymous" data-modesty src="https://...">
 <script src="modesty.js"></script>
 <script>
-  modesty.start({ wasm: "modesty.wasm", wasmOld: "modesty-nosimd.wasm", photos: "img[data-modesty]" });
+  modesty.start({ wasm: "modesty.wasm", wasmOld: "modesty-nosimd.wasm", back: "modesty-back.bin", photos: "img[data-modesty]" });
 </script>
 ```
 
-- A photo stays hidden until it is checked. A revealing one is replaced by a blurred picture. When the model cannot load, every photo is blurred.
+- A photo stays hidden until it is checked. Of a revealing one the page gets a picture with its revealing parts blurred, or the whole of it when the parts are not known. When the front cannot load, every photo is blurred; without the back, those that the front is not sure about.
 - The photo's host must allow reading (`Access-Control-Allow-Origin`), else the photo stays hidden. Without JavaScript nothing is shown.
 - Scores are kept in `localStorage`, so a photo is checked once.
-- On 552 product photos, given the same 160 x 160 pixels, both builds gave the same verdict as the official TensorFlow Lite runtime on every photo. Browsers scale photos down slightly differently from Flutter: 3 of the 552, all near the threshold, got another verdict.
-- `web/build.sh` builds the two files again after a change of the model or of `web/src/`.
+- On 900 product photos, given the same 160 x 160 pixels, the SIMD build gave the same verdict as the official TensorFlow Lite runtime on 899, and 99.4 % of the map's points were on the same side of the line. On 180 of them the build without SIMD gave the same numbers as the one with it; it is about four times slower. Browsers scale photos down slightly differently from Flutter, so a photo near the threshold can get another verdict.
+- `web/build.sh` builds the files again after a change of the model or of `web/src/`.
 
 ## Use without Flutter
 
-The model is two ordinary TFLite files, published in [`models/`](models/) together with `SHA256SUMS`. (`modesty_mobileone_s0_160_int8.tflite` there is the model before this one, which the web version uses.)
+The model is two ordinary TFLite files, published in [`models/`](models/) together with `SHA256SUMS`.
 
 | | Front | Back |
 |---|---|---|

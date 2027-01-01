@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.3
+
+- **The web version has the same model as the package** and blurs only the revealing parts. Most photos need only the front, which is a third of the former download; the back is loaded for the first photo that needs it. `modesty.start` takes its address as `back`. The Flutter package itself does not change.
+
 ## 0.10.2
 
 - Videos: fast movement no longer ends a blur. It looked like a cut to another scene, and a cut forgot what was before. Now the blur goes on after a sensitive picture unless the model is sure that the new one is harmless.
