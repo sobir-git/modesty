@@ -50,6 +50,19 @@ On about 10,000 random product photos that were used for nothing else before, wi
 
 The scores are not calibrated probabilities.
 
+## Video
+
+`ModestVideo` (`lib/src/track.dart`) puts the answers for one scene together. Measured on product videos; the first two lines against a look by eye, and only on videos that did not choose the settings:
+
+| | 0.8.0 | 0.9.0 |
+| --- | --- | --- |
+| Immodest time without any blur | 10.5 % | 8.3 % |
+| Harmless time with some blur | 13.0 % | 14.4 % |
+| Blurred area for which the model saw no reason | about half | 20–27 % |
+| Moments in which the blur of a still picture jumps (more than 1 % of the picture) | 28 % | 7 % |
+
+The gain in the first line is small: most of what stays open are people the model does not recognise at all, and no rule about time can add them. With the margin gone, about 4 % of the area the model itself marks is open for a moment while people move (1.2 % before). Following the movement with a search between two checks was no better than covering both ends of it.
+
 ## Preprocessing must match
 
 The model was trained and its lines chosen on pictures shrunk by Pillow (`BILINEAR`). With Flutter's own decoder the results on the covers above are practically the same (83.5 % and 2.6 % with Pillow). See README.md, "Use without Flutter". Premultiplied alpha, crops and letterboxing are wrong inputs, and so is an 80×80 picture made in another way.
@@ -58,7 +71,7 @@ The model was trained and its lines chosen on pictures shrunk by Pillow (`BILINE
 
 - Weak points of the map: small people in collages, raised legs, tight jeans in some poses, bare shoulders. It sometimes covers wide trousers and harmless objects.
 - INT8 scores drift slightly from the float model. Images near a line can flip.
-- It was trained on still photos. `ModestVideo` uses its answer and its map for frames too. In product videos in which it found something, moving people left about 2 % of the area it marks uncovered between two checks, and about 1 in 40 of the frames it would blur showed before the next check came.
+- It was trained on still photos. `ModestVideo` uses its answer and its map for frames too, see "Video".
 - Very tall or very wide images are squashed to a square, so small regions can be missed.
 - Not separately evaluated across skin tones, body types, or children's clothing.
 - Speed is measured on one Android phone only (Redmi Note 14, two threads, median): 3 ms when the front is enough, 13 ms for the full look; MobileOne S0 took 9.5 ms for every photo. Battery use is not measured.

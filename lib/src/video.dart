@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 
 import 'area.dart';
 import 'filter.dart';
+import 'model.dart';
+import 'track.dart';
 import 'video_feed.dart';
 import 'video_player.dart';
 
@@ -59,10 +61,11 @@ class ModestVideoStart {
 class ModestVideoChecks {
   const ModestVideoChecks({required this.frames, required this.flagged, required this.late, this.partly = 0});
 
-  /// Frames checked, and how many of them are sensitive.
+  /// Frames checked, and after how many of them something was hidden (until
+  /// the next one).
   final int frames, flagged;
 
-  /// The sensitive ones that showed with only their revealing parts blurred.
+  /// Of these, the ones after which only the revealing parts were blurred.
   final int partly;
 
   /// How long the picture stood still for the model: the part of every check
@@ -108,10 +111,12 @@ typedef ModestVideoSampler = ValueChanged<Uint8List>? Function(Duration at, Mode
 ///
 /// Every picture is approved before it shows: eight times in a second of video
 /// (four on a phone where a check takes long) the player holds one frame back,
-/// and [filter] checks it on the phone. The picture moves as soon as the first
-/// one is checked.
+/// and [filter] checks it on the phone. Every second check looks at an enlarged
+/// part of the frame, where small people are. The player works ahead of the
+/// screen, so what is found in the next check already counts for the pictures
+/// before it; and the checks of one scene are read together, not one by one.
 ///
-/// In a sensitive picture only the revealing parts are blurred ([partly]), by
+/// In a sensitive scene only the revealing parts are blurred ([partly]), by
 /// the player itself, so the blur never comes later than the picture. When
 /// nobody knows which parts, or with [parts] off, the cover hides the picture
 /// until it is safe again ([obscured]). Playback and sound go on.
@@ -182,14 +187,6 @@ class ModestVideoController extends ChangeNotifier {
   /// this long is not seen.
   static const quick = Duration(milliseconds: 100);
 
-  /// After a sensitive frame the blur stays this long: otherwise it would
-  /// flash between two sensitive moments.
-  static const _calm = Duration(milliseconds: 500);
-
-  /// The parts found by the check before still count, when it was this short
-  /// before: a person moves between two checks.
-  static const _memory = Duration(milliseconds: 300);
-
   final ModestyFilter? _filter;
   final ModestVideoPlayerFactory? _newPlayer;
 
@@ -235,11 +232,16 @@ class ModestVideoController extends ChangeNotifier {
   /// marked instead.
   bool get obscured => _obscured;
 
-  /// What the player blurs now, and what the last check found by itself.
-  ModestyArea? _blur, _found;
+  /// What the player blurs now.
+  ModestyArea? _blur;
 
-  /// The last sensitive frame; null when the blur is over.
-  Duration? _flaggedAt;
+  late final _track = VideoTrack(threshold: filter.threshold);
+
+  /// The newest frame, when it is not answered yet: it waits for the next.
+  _Held? _held;
+
+  /// The frames are checked one after the other, in their order.
+  Future<void> _queue = Future.value();
 
   /// The picture shows with its revealing parts blurred.
   bool get partly => _blur != null;
@@ -248,8 +250,10 @@ class ModestVideoController extends ChangeNotifier {
   Duration _late = Duration.zero;
   ModestVideoChecks get checks => ModestVideoChecks(frames: _frames, flagged: _flagged, late: _late, partly: _partly);
 
-  /// Verdicts by place, for a part that plays again.
-  final _seen = <Duration, ModestyResult>{};
+  /// Verdicts by place and by what the model saw of the frame, for a part that
+  /// plays again. Of a long video only the start is kept.
+  final _seen = <(Duration, double, double), ModestyResult>{};
+  static const _maxSeen = 600;
 
   bool _disposed = false;
   final _gone = Completer<void>();
@@ -368,11 +372,11 @@ class ModestVideoController extends ChangeNotifier {
     await player?.seekTo(position);
   }
 
-  /// A verdict that is still on its way is about the old place, and one safe
-  /// frame at the new one is enough.
+  /// A verdict that is still on its way is about the old place.
   void _jumped() {
     _jumps++;
-    _flaggedAt = null;
+    _track.clear();
+    _held = null;
   }
 
   void _leave() {
@@ -474,7 +478,9 @@ class ModestVideoController extends ChangeNotifier {
     _player = _feed = _first = _opening = null;
     if (first != null && !first.isCompleted) first.completeError(StateError('closed'));
     _obscured = false;
-    _blur = _found = _flaggedAt = null;
+    _blur = null;
+    _held = null;
+    _track.clear();
     p?.removeListener(_onPlayer);
     p?.onFrame = null;
     await p?.dispose();
@@ -482,54 +488,109 @@ class ModestVideoController extends ChangeNotifier {
   }
 
   /// One frame that the player holds back.
-  Future<void> _check(ModestVideoPlayer p, ModestVideoFrame f) async {
+  Future<void> _check(ModestVideoPlayer p, ModestVideoFrame f) {
+    final jumps = _jumps;
+    return _queue = _queue.then((_) => _look(p, f, jumps));
+  }
+
+  bool _old(ModestVideoPlayer p, int jumps) => _disposed || _player != p || _jumps != jumps;
+
+  Future<void> _look(ModestVideoPlayer p, ModestVideoFrame f, int jumps) async {
+    if (_old(p, jumps)) return;
     final first = _frames == 0 && _seen.isEmpty;
     if (first && _phase != ModestVideoPhase.idle) _frameAt = _now;
     final watch = Stopwatch()..start();
-    final jumps = _jumps;
-    final known = _seen[f.at];
-    final r = known ?? await filter.checkPixels(f.rgba);
+    final grey = _grey(f);
+    final whole = _track.looksCloser(grey);
+    final place = (f.at, f.view?[0] ?? -1.0, f.view?[1] ?? -1.0);
+    var known = _seen[place];
+    if (whole && (known?.early ?? false)) known = null;
+    final r = known ?? await filter.checkPixels(f.rgba, whole: whole);
     if (_disposed || _player != p) return;
-    _seen[f.at] = r;
+    f.checked?.call();
+    if (_seen.length < _maxSeen || _seen.containsKey(place)) _seen[place] = r;
     if (known == null) {
       _frames++;
-      if (r.obscured) _flagged++;
-      if (r.obscured && parts && r.area != null) _partly++;
       if (!first && watch.elapsed > quick) _late += watch.elapsed - quick;
-      if (_jumps == jumps && r.source == ModestySource.model) _sample(f, r);
+      if (_jumps == jumps && r.source == ModestySource.model && f.view == null) _sample(f, r);
     }
     if (_jumps != jumps) return;
+    // Plays again from the start: nothing comes after the frame that waits.
+    final held = _held;
+    if (held != null && f.at <= held.frame.at) _answer(held, last: true);
+    final map = r.map ?? (r.obscured ? r.area?.values : null);
+    _track.add(VideoCheck(
+      at: f.at,
+      grey: grey,
+      score: r.source != ModestySource.model || r.early ? null : r.score,
+      map: map,
+      view: f.view,
+      unknown: r.obscured && map == null,
+    ));
+    final before = _held;
+    final mine = _held = _Held(f, r, fresh: known == null);
+    if (before != null) _answer(before);
+    final due = f.due;
+    if (due == null) {
+      _answer(mine, last: true);
+    } else {
+      unawaited(due.then((_) {
+        if (_held == mine && !_old(p, jumps)) _answer(mine, last: true);
+      }));
+    }
+  }
+
+  /// Tells the player what to do with the pictures from this frame until the
+  /// next one. With [last] nobody knows the next one.
+  void _answer(_Held h, {bool last = false}) {
+    if (_held == h) _held = null;
+    final c = _track.cover(last: last);
+    _blur = parts ? c.area : null;
+    _obscured = c.hide && _blur == null;
     _checkedAt ??= _now;
-    _judge(f.at, r);
+    if (h.fresh) {
+      if (c.hide) _flagged++;
+      if (_blur != null) _partly++;
+    }
     // Approved before the cover goes, so there is something to see then.
     if (filter.revealObscured.value) {
-      f.decide(true);
+      h.frame.decide(true);
     } else {
-      f.decide(!r.obscured || _blur != null, _blur);
+      h.frame.decide(!_obscured, _blur);
     }
-    if (_result == null || (r.obscured && !_result!.obscured)) {
-      _result = r;
+    if (_result == null || (c.hide && !_result!.obscured)) {
+      final r = h.result;
+      _result = r.obscured == c.hide
+          ? r
+          : ModestyResult(c.hide ? ModestyVerdict.obscured : ModestyVerdict.safe, r.source, score: r.score, area: c.area);
       // What was found before play is told when it is played.
-      if (_phase == ModestVideoPhase.ready) onResult?.call(r);
+      if (_phase == ModestVideoPhase.ready) onResult?.call(_result!);
     }
     _onPlayer();
   }
 
-  /// What to hide from the frame at [at] until the next check.
-  void _judge(Duration at, ModestyResult r) {
-    final before = _flaggedAt;
-    final since = before == null || at < before ? null : at - before;
-    if (r.obscured) {
-      final area = parts ? r.area : null;
-      final moved = since != null && since <= _memory ? _found : null;
-      _blur = area == null ? null : (moved == null ? area : area | moved).grown;
-      _found = area;
-      _obscured = area == null;
-      _flaggedAt = at;
-    } else if (since == null || since >= _calm) {
-      _blur = _found = _flaggedAt = null;
-      _obscured = false;
+  /// The whole frame in grey.
+  static Uint8List _grey(ModestVideoFrame f) {
+    const n = VideoTrack.side;
+    final out = Uint8List(n * n);
+    int at(Uint8List p, int i) => (299 * p[i] + 587 * p[i + 1] + 114 * p[i + 2]) ~/ 1000;
+    final small = f.small;
+    if (small != null && small.length == n * n * 4) {
+      for (var i = 0; i < out.length; i++) {
+        out[i] = at(small, i * 4);
+      }
+    } else if (f.rgba.length == ModestyModel.inputLength) {
+      const k = ModestyModel.inputSize ~/ n;
+      for (var i = 0; i < out.length; i++) {
+        var sum = 0;
+        for (var j = 0; j < k * k; j++) {
+          final x = i % n * k + j % k, y = i ~/ n * k + j ~/ k;
+          sum += at(f.rgba, (y * ModestyModel.inputSize + x) * 4);
+        }
+        out[i] = sum ~/ (k * k);
+      }
     }
+    return out;
   }
 
   void _sample(ModestVideoFrame f, ModestyResult r) {
@@ -608,4 +669,14 @@ class ModestVideoController extends ChangeNotifier {
     unawaited(_close());
     super.dispose();
   }
+}
+
+/// A frame with its verdict, not answered yet.
+class _Held {
+  _Held(this.frame, this.result, {required this.fresh});
+  final ModestVideoFrame frame;
+  final ModestyResult result;
+
+  /// Checked now, not remembered from an earlier play.
+  final bool fresh;
 }

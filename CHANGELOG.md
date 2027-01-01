@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+- **A video is read as one story, not as single pictures.** The checks of one scene decide together when the blur starts and ends. What lies between two checks is covered by what either of them needs, so the blur is there before the first sensitive check. A cut to another scene starts afresh.
+- **The blur fits closer and does not tremble.** The margin around the parts is gone: the parts at both ends of a movement are covered instead. In a still picture the parts stay as they are.
+- Every second check looks at an enlarged part of the picture, so smaller people are found, with the same work for the model.
+- The player looks an eighth of a second ahead. On Android the frames wait in a short queue on the gate's own drawing thread, which no longer blocks.
+- Blurred parts are blurred more strongly, in photos and videos.
+- Breaking, for a `ModestVideoPlayer` of your own: `ModestVideoFrame` has `view`, `small`, `due` and `checked`. `ModestyArea.grown` is gone, `ModestyArea.values` is new. `ModestVideoChecks.flagged` counts the checks after which something was hidden.
+
 ## 0.8.0
 
 - **Videos: only the revealing parts are blurred**, by the player itself on the GPU, so the blur always belongs to the picture under it. `ModestVideoController.partly` tells when. The parts of two checks count together, with a small margin, because people move in between, and the blur stays half a second after the last sensitive frame. When nobody knows which parts, the cover hides the whole picture as before (`obscured`). `ModestVideoController(parts: false)` always hides the whole picture.

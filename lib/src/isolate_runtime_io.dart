@@ -13,7 +13,7 @@ import 'runtime.dart';
 ///
 /// The worker checks both files against their SHA-256 and the tensor shapes
 /// before it accepts work, so a wrong or damaged file never scores.
-class IsolateRuntime implements ModestyRuntime {
+class IsolateRuntime implements ModestyFrameRuntime {
   IsolateRuntime._(this._isolate, this._port);
 
   final Isolate _isolate;
@@ -57,10 +57,13 @@ class IsolateRuntime implements ModestyRuntime {
   }
 
   @override
-  Future<ModestyScore> run(Uint8List input) async {
+  Future<ModestyScore> run(Uint8List input) => runFrame(input, whole: false);
+
+  @override
+  Future<ModestyScore> runFrame(Uint8List input, {required bool whole}) async {
     if (_closed) throw const ModestyModelException('closed', 'Runtime is closed');
     final reply = ReceivePort();
-    _port.send(_Run(reply.sendPort, TransferableTypedData.fromList([input])));
+    _port.send(_Run(reply.sendPort, TransferableTypedData.fromList([input]), whole));
     try {
       final answer = await reply.first.timeout(const Duration(seconds: 10));
       if (answer is _Failure) throw ModestyModelException(answer.reason, answer.message);
@@ -91,9 +94,10 @@ class _Init {
 }
 
 class _Run {
-  const _Run(this.reply, this.input);
+  const _Run(this.reply, this.input, this.whole);
   final SendPort reply;
   final TransferableTypedData input;
+  final bool whole;
 }
 
 class _Failure {
@@ -135,7 +139,7 @@ Future<void> _worker(_Init init) async {
     }
     if (message is! _Run) continue;
     try {
-      message.reply.send(net.score(message.input.materialize().asUint8List()));
+      message.reply.send(net.score(message.input.materialize().asUint8List(), message.whole));
     } catch (e) {
       message.reply.send(_Failure('inference_failed', '$e'));
     }
@@ -186,14 +190,14 @@ class _Net {
     return 'front ${say(fi)} -> ${say(fo)}; back ${say(bi)} -> ${say(bo)}';
   }
 
-  ModestyScore score(Uint8List input) {
+  ModestyScore score(Uint8List input, bool whole) {
     if (input.length != ModestyModel.inputLength) throw ArgumentError('Input has ${input.length} bytes');
     final watch = Stopwatch()..start();
     _front.getInputTensor(0).setTo(frontInput(input));
     _front.invoke();
     final fo = _front.getOutputTensors();
     final early = _number(_one(fo));
-    if (early < ModestyModel.earlyLine) return ModestyScore(early, watch.elapsedMicroseconds, early: true);
+    if (!whole && early < ModestyModel.earlyLine) return ModestyScore(early, watch.elapsedMicroseconds, early: true);
     for (final t in _back.getInputTensors()) {
       if (t.type == TensorType.uint8) {
         t.setTo(input);
@@ -205,7 +209,8 @@ class _Net {
     final bo = _back.getOutputTensors();
     final score = _number(_one(bo));
     final bytes = Uint8List.fromList(bo.firstWhere((t) => _length(t) > 1).data);
-    return ModestyScore(score, watch.elapsedMicroseconds, area: ModestyArea.fromMap(bytes.buffer.asFloat32List()));
+    final map = bytes.buffer.asFloat32List();
+    return ModestyScore(score, watch.elapsedMicroseconds, area: ModestyArea.fromMap(map), map: map);
   }
 
   static double _number(Tensor t) {

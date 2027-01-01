@@ -38,7 +38,20 @@ class Eyes implements ModestyRuntime {
     seen.add(input);
     await gate?.future;
     final middle = colour(input, 80, 80);
-    if (inRed != null && middle == 'red') return ModestyScore(0.9, 1000, area: inRed);
+    if (inRed != null && middle == 'red') {
+      // It may see an enlarged part of the frame: the white square tells which. A quarter of a whole frame is white.
+      int white(bool across) => Iterable<int>.generate(160)
+          .takeWhile((i) => colour(input, across ? i : 5, across ? 5 : i) == 'white')
+          .length;
+      final w = white(true) / 40, h = white(false) / 40;
+      if (w == 0 || h == 0) return const ModestyScore(0.1, 1000);
+      return ModestyScore(0.9, 1000,
+          area: ModestyArea.fromMap([
+            for (var y = 0; y < 40; y++)
+              for (var x = 0; x < 40; x++)
+                x / w < 40 && y / h < 40 && inRed!.at(x ~/ w, y ~/ h) ? 1.0 : 0.0,
+          ]));
+    }
     return ModestyScore(middle == 'green' ? 0.9 : 0.1, 1000);
   }
 
@@ -125,13 +138,13 @@ void main() {
     expect(c.aspectRatio, closeTo(320 / 240, 0.01));
     expect(await screen(t), ('red', 'white'));
     await until(t, 'blurred at green', () => c.obscured);
-    expect(c.position.inMilliseconds, inInclusiveRange(1700, 2700));
+    expect(c.position.inMilliseconds, inInclusiveRange(1400, 2700));
     final drawn = player(c).drawn;
     debugPrint('$drawn pictures in two seconds');
     expect((await screen(t)).$1, 'white'); // the cover
     await until(t, 'back after green', () => !c.obscured);
     expect(player(c).drawn, greaterThanOrEqualTo(drawn));
-    await until(t, 'blue', () => c.position.inMilliseconds > 3700);
+    await until(t, 'blue', () => c.position.inMilliseconds > 4500);
     expect((await screen(t)).$1, 'blue');
     await until(t, 'the end', () => !c.started);
     expect((c.playing, c.position), (false, Duration.zero));
@@ -188,7 +201,7 @@ void main() {
     final again = eyes.gate = Completer<void>();
     final n = eyes.seen.length;
     await until(t, 'the next check', () => eyes.seen.length > n);
-    await t.pump(const Duration(milliseconds: 300));
+    await t.pump(const Duration(milliseconds: 700)); // what was approved ahead
     final drawn = player(c).drawn, at = c.position;
     await t.pump(const Duration(milliseconds: 600));
     expect(player(c).drawn, drawn);
@@ -249,7 +262,7 @@ void main() {
     expect(await screen(t), ('red', 'white'));
     // The model sees it upright too.
     expect([
-      for (final (x, y) in [(10, 10), (150, 10), (10, 150)]) Eyes.colour(eyes.seen.last, x, y)
+      for (final (x, y) in [(10, 10), (150, 10), (10, 150)]) Eyes.colour(eyes.seen.first, x, y)
     ], [
       'white',
       'red',
@@ -283,9 +296,12 @@ void main() {
     addTearDown(c.dispose);
     await show(t, c);
     await c.prepare(download: true);
-    expect(eyes.middles, ['red']);
+    expect(eyes.middles.toSet(), {'red'});
+    await t.pump(const Duration(milliseconds: 700));
+    final ahead = eyes.seen.length;
+    expect(ahead, lessThan(6)); // a little ahead, and it does not play
     await t.pump(const Duration(milliseconds: 500));
-    expect(eyes.seen, hasLength(1)); // it does not play
+    expect(eyes.seen, hasLength(ahead));
     unawaited(c.play());
     await until(t, 'starts', () => starts.isNotEmpty);
     debugPrint('prepared start ${starts.single.total.inMilliseconds} ms');

@@ -234,8 +234,12 @@ void main() {
     expect(find.byKey(_cover), findsOneWidget); // inside the blur
     expect(find.bySemanticsLabel('Hidden video'), findsOneWidget);
     expect(rig.results.single.obscured, isTrue);
-    p.frame(250);
-    p.frame(500);
+    for (final ms in [250, 500, 1000]) {
+      p.frame(ms);
+      await t.pumpAndSettle();
+      expect(c.obscured, isTrue); // one scene: it may come back
+    }
+    p.frame(1250);
     await t.pumpAndSettle();
     expect(find.byKey(_view), findsOneWidget);
     expect(find.byType(ModestBlur), findsNothing);
@@ -254,19 +258,20 @@ void main() {
       (1250, true),
       (1500, true),
       (1750, true),
-      (2000, false),
+      (2500, true),
+      (2750, false),
     ]) {
       p.frame(ms);
       await t.pumpAndSettle();
       expect(find.byType(ModestBlur), blurred ? findsOneWidget : findsNothing, reason: '$ms ms');
       expect(p.isPlaying, isTrue);
     }
-    expect(p.decided.where((d) => !d.$2).map((d) => d.$1), [1000, 1500]);
+    expect(p.decided.where((d) => !d.$2).map((d) => d.$1), [1000, 1250, 1500, 1750, 2500]);
     expect(rig.results.map((r) => r.obscured), [false, true]);
-    expect((c.checks.frames, c.checks.flagged), (7, 2));
+    expect((c.checks.frames, c.checks.flagged), (8, 5));
   });
 
-  testWidgets('known parts are blurred in the picture, with a margin and the check before; then half a second more',
+  testWidgets('known parts are blurred in the picture, without a margin, until the scene is harmless for a second',
       (t) async {
     final runtime = FakeRuntime();
     final rig = Rig(scores: {125: 0.9, 250: 0.9, 1000: 0.9, 1125: 0.9}, runtime: runtime);
@@ -284,20 +289,51 @@ void main() {
     }
 
     await check(125, 10);
-    expect(p.blurred.last, areaOf((x, y) => x >= 9 && x <= 11 && y >= 19 && y <= 21));
+    expect(p.blurred.last, areaOf((x, y) => x == 10 && y == 20));
     await check(250, 12); // it moved
-    final both = areaOf((x, y) => x >= 9 && x <= 13 && y >= 19 && y <= 21);
+    final both = areaOf((x, y) => (x == 10 || x == 12) && y == 20);
     expect(p.blurred.last, both);
     expect((c.partly, c.obscured), (true, false));
-    await check(625, 12); // safe, but a moment ago it was not
-    expect(p.blurred.last, both);
-    await check(750, 12);
-    expect((p.blurred.last, c.partly), (null, false));
-    await check(1000, 30); // what was found long before does not count
-    expect(p.blurred.last, areaOf((x, y) => x >= 29 && x <= 31 && y >= 19 && y <= 21));
+    await check(750, null); // safe, but the scene goes on
+    expect((c.partly, c.obscured), (true, false));
+    await check(1000, 30); // not where it was long before
+    expect(p.blurred.last!.at(30, 20), isTrue);
     await check(1125, null); // nobody knows where: everything
     expect((c.partly, c.obscured), (false, true));
-    expect((c.checks.flagged, c.checks.partly), (4, 3));
+    await check(1250, null);
+    await check(2250, null);
+    expect((c.partly, c.obscured), (false, false));
+    expect((c.checks.flagged, c.checks.partly), (6, 5));
+  });
+
+  test('a player that works ahead: the answer waits for the next check, and covers what that one finds', () async {
+    final rig = Rig(scores: {125: 0.9}, runtime: FakeRuntime()..area = areaOf((x, y) => x == 7 && y == 7));
+    final c = rig.controller();
+    addTearDown(c.dispose);
+    unawaited(c.play());
+    await pumpEventQueue();
+    final p = rig.players.single;
+    final told = <(int, ModestyArea?)>[];
+    final due = <int, Completer<void>>{};
+    void ahead(int ms, double score) => p.onFrame!(ModestVideoFrame(
+          Duration(milliseconds: ms),
+          image(score),
+          (show, [blur]) => told.add((ms, blur)),
+          due: (due[ms] = Completer<void>()).future,
+        ));
+    ahead(250, 0.05);
+    await pumpEventQueue();
+    expect(told, isEmpty);
+    ahead(375, 0.9);
+    await pumpEventQueue();
+    expect(told, [(250, areaOf((x, y) => x == 7 && y == 7))]); // safe itself
+    due[375]!.complete(); // the player cannot wait
+    await pumpEventQueue();
+    expect(told.map((d) => d.$1), [250, 375]);
+    ahead(500, 0.05);
+    due[375 + 125]!.complete();
+    await pumpEventQueue();
+    expect(told.map((d) => d.$1), [250, 375, 500]); // each one once
   });
 
   test('the sampler is asked about each new frame, and gets only the pictures it wants, asked for before the verdict',

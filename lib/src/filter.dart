@@ -55,7 +55,7 @@ enum ModestyFailurePolicy {
 /// The answer for one image.
 @immutable
 class ModestyResult {
-  const ModestyResult(this.verdict, this.source, {this.score, this.error, this.area, this.early = false});
+  const ModestyResult(this.verdict, this.source, {this.score, this.error, this.area, this.map, this.early = false});
 
   final ModestyVerdict verdict;
   final ModestySource source;
@@ -72,6 +72,10 @@ class ModestyResult {
   /// The parts to obscure. Null on an obscured picture: nobody knows which
   /// part it is, so the whole picture must be obscured.
   final ModestyArea? area;
+
+  /// How sure the model is of each point, for a frame of a video
+  /// ([ModestyFilter.checkPixels]) that the whole model looked at.
+  final Float32List? map;
 
   /// The first, small part of the model was sure that the picture is harmless.
   final bool early;
@@ -247,9 +251,10 @@ class ModestyFilter {
     return null;
   }
 
-  ModestyResult _fromScore(double s, ModestySource source, ModestyArea? area, {bool early = false}) => s >= threshold
-      ? ModestyResult(ModestyVerdict.obscured, source, score: s, area: area)
-      : ModestyResult(ModestyVerdict.safe, source, score: s, early: early);
+  ModestyResult _fromScore(double s, ModestySource source, ModestyArea? area, {bool early = false, Float32List? map}) =>
+      s >= threshold
+          ? ModestyResult(ModestyVerdict.obscured, source, score: s, area: area, map: map)
+          : ModestyResult(ModestyVerdict.safe, source, score: s, map: map, early: early);
 
   /// Checks the image at [url]. Pass [bytes] when the app already has them
   /// (a picture made on the phone, a translated copy): then nothing is
@@ -277,12 +282,14 @@ class ModestyFilter {
 
   /// Checks one picture that is already in the model's form
   /// ([ModestyModel.inputLength] bytes, RGBA): a frame of a video. It goes
-  /// before the photos that wait, and nothing about it is kept.
-  Future<ModestyResult> checkPixels(Uint8List rgba) async {
+  /// before the photos that wait, and nothing about it is kept. With [whole]
+  /// the model does not stop after its small first part.
+  Future<ModestyResult> checkPixels(Uint8List rgba, {bool whole = false}) async {
     if (!enabled) return const ModestyResult(ModestyVerdict.safe, ModestySource.disabled);
     try {
-      final s = await (await _getRuntime()).run(rgba);
-      final result = _fromScore(s.score, ModestySource.model, s.area, early: s.early);
+      final runtime = await _getRuntime();
+      final s = await (whole && runtime is ModestyFrameRuntime ? runtime.runFrame(rgba, whole: true) : runtime.run(rgba));
+      final result = _fromScore(s.score, ModestySource.model, s.area, early: s.early, map: s.map);
       _emit(ModestyEvent(ModestyEventType.scored, key: 'pixels', result: result, inferenceMicros: s.inferenceMicros));
       return result;
     } on ModestyModelException catch (e) {

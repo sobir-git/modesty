@@ -26,14 +26,24 @@ abstract interface class ModestyRuntime {
   Future<void> close();
 }
 
+/// A runtime that can be asked to look at a frame of a video with the whole
+/// model, also when its small first part is sure already.
+abstract interface class ModestyFrameRuntime implements ModestyRuntime {
+  Future<ModestyScore> runFrame(Uint8List input, {required bool whole});
+}
+
 /// One model answer with the time the interpreter took.
 class ModestyScore {
-  const ModestyScore(this.score, this.inferenceMicros, {this.area, this.early = false});
+  const ModestyScore(this.score, this.inferenceMicros, {this.area, this.map, this.early = false});
   final double score;
   final int inferenceMicros;
 
   /// The parts to obscure, when the back found some.
   final ModestyArea? area;
+
+  /// How sure the back is of each point ([ModestyArea.size]² values from 0 to
+  /// 1), when it ran.
+  final Float32List? map;
 
   /// The front alone was sure that the picture is harmless.
   final bool early;

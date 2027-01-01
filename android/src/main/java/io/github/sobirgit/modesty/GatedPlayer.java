@@ -24,8 +24,16 @@ import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.effect.DefaultVideoFrameProcessor;
+import androidx.media3.effect.SingleInputVideoGraph;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.Renderer;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
+import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
+import androidx.media3.exoplayer.video.VideoFrameReleaseControl;
+import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import io.flutter.view.TextureRegistry;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
@@ -96,7 +104,7 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
       if (h.getKey().equalsIgnoreCase("User-Agent")) http.setUserAgent(h.getValue());
     }
     player =
-        new ExoPlayer.Builder(context, new DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+        new ExoPlayer.Builder(context, new Renderers(context, gate.thread).setEnableDecoderFallback(true))
             .setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(context, http)))
             // Starts with a quarter of a second in hand: the person waits for the picture, not for a buffer.
             .setLoadControl(new DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 30_000, 250, 1_500).build())
@@ -142,6 +150,10 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
     gate.decide(token, safe, blur);
   }
 
+  void checked(int token) {
+    gate.checked(token);
+  }
+
   /** The frame that waits for its answer, as a JPEG. Ask before {@link #decide}. */
   void copy(int token, Answer answer) {
     if (closed || !gate.copy(token)) {
@@ -157,9 +169,9 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
     for (Answer a : copies.values()) a.give(null);
     copies.clear();
     main.removeCallbacksAndMessages(null);
-    // First: the player waits for the drawing thread, which may wait for an answer.
     gate.close();
     player.release();
+    gate.end();
     output.release();
     texture.release();
   }
@@ -167,7 +179,7 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
   // From the drawing thread.
 
   @Override
-  public void onHeld(int token, long atUs, byte[] rgba) {
+  public void onHeld(int token, long atUs, byte[] rgba, float[] view, byte[] small) {
     main.post(
         () -> {
           if (closed) return;
@@ -175,7 +187,20 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
           v.put("token", token);
           v.put("at", atUs);
           v.put("rgba", rgba);
+          if (view != null) v.put("view", new double[] {view[0], view[1], view[2], view[3]});
+          v.put("small", small);
           events.send("frame", v);
+        });
+  }
+
+  @Override
+  public void onDue(int token) {
+    main.post(
+        () -> {
+          if (closed) return;
+          Map<String, Object> v = new HashMap<>();
+          v.put("token", token);
+          events.send("due", v);
         });
   }
 
@@ -288,6 +313,52 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
     v.put("drawn", gate.drawn);
     v.put("drawn_at", gate.drawnAtUs);
     events.send("state", v);
+  }
+
+  /** The usual ones; only the video is drawn on the gate's own thread. */
+  private static final class Renderers extends DefaultRenderersFactory {
+    private final ExecutorService thread;
+
+    Renderers(Context context, ExecutorService thread) {
+      super(context);
+      this.thread = thread;
+    }
+
+    @Override
+    protected void buildVideoRenderers(
+        @NonNull Context context,
+        int extensionRendererMode,
+        @NonNull MediaCodecSelector selector,
+        boolean fallback,
+        @NonNull Handler handler,
+        @NonNull VideoRendererEventListener listener,
+        long joiningTimeMs,
+        @NonNull ArrayList<Renderer> out) {
+      MediaCodecVideoRenderer.Builder usual =
+          new MediaCodecVideoRenderer.Builder(context)
+              .setCodecAdapterFactory(getCodecAdapterFactory())
+              .setMediaCodecSelector(selector)
+              .setAllowedJoiningTimeMs(joiningTimeMs)
+              .setEnableDecoderFallback(fallback)
+              .setEventHandler(handler)
+              .setEventListener(listener)
+              .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY);
+      out.add(
+          new MediaCodecVideoRenderer(usual) {
+            @NonNull
+            @Override
+            protected PlaybackVideoGraphWrapper createPlaybackVideoGraphWrapper(
+                @NonNull Context context, @NonNull VideoFrameReleaseControl release) {
+              return new PlaybackVideoGraphWrapper.Builder(context, release)
+                  .setEnablePlaylistMode(true)
+                  .setClock(getClock())
+                  .setVideoGraphFactory(
+                      new SingleInputVideoGraph.Factory(
+                          new DefaultVideoFrameProcessor.Factory.Builder().setExecutorService(thread).build()))
+                  .build();
+            }
+          });
+    }
   }
 
   /** The texture as a surface with a known size: effects need one, and a plain Surface does not tell it. */

@@ -28,7 +28,7 @@ class ModestPartsImage extends ImageProvider<ModestPartsKey> {
 
   /// Blur sigma as a share of the longer side.
   final double strength;
-  static const defaultStrength = 1 / 28;
+  static const defaultStrength = 1 / 17;
 
   @override
   Future<ModestPartsKey> obtainKey(ImageConfiguration configuration) {
