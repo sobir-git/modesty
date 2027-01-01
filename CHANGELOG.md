@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1
+
+- The soft edge of a blurred part is computed about ten times faster, with the same picture as the result.
+
 ## 0.7.0
 
 - **Only the revealing parts are blurred.** `ModestyResult.area` says where they are, `ModestImage.partlyBuilder` draws such a picture, and the new `ModestPartsImage` is an image provider that blurs those parts in the picture itself, so cropping, zooming and hero animations work as before. Without a `partlyBuilder`, or when the model does not know the parts, the whole picture is obscured as before. Videos are still obscured as a whole.

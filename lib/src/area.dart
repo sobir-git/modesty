@@ -70,15 +70,29 @@ class ModestyArea {
   Uint8List soft({int scale = 4}) {
     final n = size * scale;
     final out = Uint8List(n * n);
-    double v(int x, int y) => at(x.clamp(0, size - 1), y.clamp(0, size - 1)) ? 1 : 0;
-    for (var y = 0; y < n; y++) {
-      final gy = (y + 0.5) / scale - 0.5, y0 = gy.floor(), fy = gy - y0;
-      for (var x = 0; x < n; x++) {
-        final gx = (x + 0.5) / scale - 0.5, x0 = gx.floor(), fx = gx - x0;
-        final mean = (v(x0, y0) * (1 - fx) + v(x0 + 1, y0) * fx) * (1 - fy) +
-            (v(x0, y0 + 1) * (1 - fx) + v(x0 + 1, y0 + 1) * fx) * fy;
-        // At a corner inside the area the mean is still a quarter.
-        out[y * n + x] = at(x ~/ scale, y ~/ scale) ? 255 : (mean * 2 * 255).round().clamp(0, 255);
+    int v(int x, int y) => at(x.clamp(0, size - 1), y.clamp(0, size - 1)) ? 1 : 0;
+    for (var cy = 0; cy < size; cy++) {
+      for (var cx = 0; cx < size; cx++) {
+        final from = cy * scale * n + cx * scale;
+        if (at(cx, cy)) {
+          for (var k = 0; k < scale; k++) {
+            out.fillRange(from + k * n, from + k * n + scale, 255);
+          }
+          continue;
+        }
+        final l = v(cx - 1, cy), r = v(cx + 1, cy), u = v(cx, cy - 1), d = v(cx, cy + 1);
+        final lu = v(cx - 1, cy - 1), ru = v(cx + 1, cy - 1), ld = v(cx - 1, cy + 1), rd = v(cx + 1, cy + 1);
+        if (l + r + u + d + lu + ru + ld + rd == 0) continue; // far from the area: most points
+        for (var ky = 0; ky < scale; ky++) {
+          // The mean of the four nearest points, by distance; this one is 0.
+          final dy = (ky + 0.5) / scale - 0.5, fy = dy.abs(), side = dy < 0 ? u : d;
+          for (var kx = 0; kx < scale; kx++) {
+            final dx = (kx + 0.5) / scale - 0.5, fx = dx.abs();
+            final corner = dy < 0 ? (dx < 0 ? lu : ru) : (dx < 0 ? ld : rd);
+            final mean = (dx < 0 ? l : r) * fx * (1 - fy) + side * fy * (1 - fx) + corner * fx * fy;
+            out[from + ky * n + kx] = (mean * 2 * 255).round().clamp(0, 255);
+          }
+        }
       }
     }
     return out;

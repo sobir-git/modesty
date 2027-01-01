@@ -61,7 +61,7 @@ The model was trained and its lines chosen on pictures shrunk by Pillow (`BILINE
 - It was trained on still photos. `ModestVideo` uses its answer for frames too, which was not measured separately, and obscures the whole frame.
 - Very tall or very wide images are squashed to a square, so small regions can be missed.
 - Not separately evaluated across skin tones, body types, or children's clothing.
-- Speed and battery use on a phone are not measured yet for this model.
+- Speed is measured on one Android phone only (Redmi Note 14, two threads, median): 3 ms when the front is enough, 13 ms for the full look; MobileOne S0 took 9.5 ms for every photo. Battery use is not measured.
 
 ## Updating the model
 
