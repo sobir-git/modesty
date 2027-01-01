@@ -66,7 +66,11 @@ Most of what stays open are people the model does not recognise at all, and no r
 
 ### The outline
 
-The 40 × 40 points of the map are softened with a bell curve one point wide before they are drawn. On photos that did not choose the settings, the round outline leaves 9.5 % of the marked area open (the grid itself: 10.1 %) and blurs 23.0 % of the picture (22.3 %). It costs the processor about 0.04 ms for a picture on a laptop.
+The 40 × 40 points of the map are softened with a bell curve one point wide before they are drawn. On photos that did not choose the settings, the round outline leaves 9.5 % of the marked area open (the grid itself: 10.1 %) and blurs 23.0 % of the picture (22.3 %). It costs the processor 0.3 ms for a picture on a Redmi Note 14.
+
+### Cost in a video
+
+Measured on a Redmi Note 14 with four videos, 24 pictures a second, each three times with the filter on and off: the model works 50–60 ms per second of a harmless video and 105–120 ms where it finds something (the phone runs at a low clock then, so a whole check takes about 28 ms, not 13). The whole app uses about 11 % more processor time than without the checks. No pictures were lost.
 
 ## Preprocessing must match
 

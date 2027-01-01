@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.1
+
+- The round outline of a photo takes the UI thread much less work: 0.3 ms instead of 1.5 ms on a Redmi Note 14. It looks the same.
+
 ## 0.10.0
 
 - **Half the work in videos:** four checks a second instead of eight, each of the whole frame. Reading the video as one story makes up for most of the difference (MODEL_CARD.md, "Video"). The enlarged views of 0.9.0 are gone: small, distant people are not worth a check of their own.

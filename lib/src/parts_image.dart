@@ -149,17 +149,36 @@ ui.Image blurParts(ui.Image picture, ModestyArea area, {double strength = Modest
 
 const _patch = ModestyArea.size * 4;
 
-/// A square for each point that is not empty, as opaque as its value.
+/// The points that are not empty, each as opaque as its value: a box for every
+/// row of equal neighbours, because this runs on the UI thread.
 ui.Vertices _points(Uint8List strength) {
   const n = ModestyArea.size;
-  final some = [for (var i = 0; i < strength.length; i++) if (strength[i] > 0) i];
-  final places = Float32List(some.length * 12), colors = Int32List(some.length * 6);
-  for (var k = 0; k < some.length; k++) {
-    final i = some[k], x = (i % n).toDouble(), y = (i ~/ n).toDouble();
-    places.setAll(k * 12, [x, y, x + 1, y, x, y + 1, x + 1, y, x, y + 1, x + 1, y + 1]);
-    colors.fillRange(k * 6, k * 6 + 6, strength[i] << 24 | 0xFFFFFF);
+  final places = Float32List(n * n * 12), colors = Int32List(n * n * 6);
+  var p = 0, c = 0;
+  for (var y = 0; y < n; y++) {
+    final top = y.toDouble(), bottom = top + 1;
+    for (var x = 0; x < n;) {
+      final v = strength[y * n + x], left = x.toDouble();
+      while (x < n && strength[y * n + x] == v) {
+        x++;
+      }
+      if (v == 0) continue;
+      final right = x.toDouble(), color = v << 24 | 0xFFFFFF;
+      places[p] = places[p + 4] = places[p + 8] = left;
+      places[p + 2] = places[p + 6] = places[p + 10] = right;
+      places[p + 1] = places[p + 3] = places[p + 7] = top;
+      places[p + 5] = places[p + 9] = places[p + 11] = bottom;
+      p += 12;
+      for (final end = c + 6; c < end; c++) {
+        colors[c] = color;
+      }
+    }
   }
-  return ui.Vertices.raw(VertexMode.triangles, places, colors: colors);
+  return ui.Vertices.raw(
+    VertexMode.triangles,
+    Float32List.sublistView(places, 0, p),
+    colors: Int32List.sublistView(colors, 0, c),
+  );
 }
 
 ui.Image _draw(int width, int height, void Function(Canvas) paint) {
