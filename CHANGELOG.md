@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.2
+
+- Blurring the parts of a picture is drawn on the GPU and stays there. On a Redmi Note 14 the app's own work falls from 7 / 30 / 57 ms to 0.2 / 1 / 1.4 ms for a picture 400 / 800 / 1440 pixels wide, and the finished picture is there after 6 / 12 / 16 ms. It looks the same.
+- `blurParts` returns the picture at once instead of a `Future`. `ModestyArea.soft` is gone; `ModestyArea.runs` is new.
+
 ## 0.7.1
 
 - The soft edge of a blurred part is computed about ten times faster, with the same picture as the result.

@@ -168,7 +168,7 @@ void main() {
   });
 
   group('area', () {
-    final top = areaOf((x, y) => y < 10), left = areaOf((x, y) => x < 10);
+    final top = areaOf((x, y) => y < 10);
 
     test('comes with an obscured answer, from the model, the cache and another size', () async {
       final f = fakeFilter(
@@ -195,19 +195,6 @@ void main() {
       for (final bad in [null, 3, '', 'AAAA', '!', '${'A' * 266}==']) {
         expect(ModestyArea.decode(bad), isNull);
       }
-    });
-
-    test('inside the area nothing shows through, far outside everything does', () {
-      final n = ModestyArea.size * 4;
-      for (final a in [top, left, top | left]) {
-        final soft = a.soft();
-        for (var y = 0; y < n; y++) {
-          for (var x = 0; x < n; x++) {
-            if (a.at(x ~/ 4, y ~/ 4)) expect(soft[y * n + x], 255);
-          }
-        }
-      }
-      expect(top.soft()[n * n - 1], 0);
     });
   });
 

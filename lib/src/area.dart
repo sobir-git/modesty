@@ -63,39 +63,18 @@ class ModestyArea {
   ModestyArea operator |(ModestyArea other) =>
       ModestyArea._(Uint8List.fromList([for (var i = 0; i < _bits.length; i++) _bits[i] | other._bits[i]]));
 
-  /// How strongly each point of a finer grid ([scale] times as fine) is
-  /// covered, 0 to 255: fully inside the area and up to its edge, fading out
-  /// in the half point around it. So no blocks are seen, and nothing inside
-  /// shows through.
-  Uint8List soft({int scale = 4}) {
-    final n = size * scale;
-    final out = Uint8List(n * n);
-    int v(int x, int y) => at(x.clamp(0, size - 1), y.clamp(0, size - 1)) ? 1 : 0;
-    for (var cy = 0; cy < size; cy++) {
-      for (var cx = 0; cx < size; cx++) {
-        final from = cy * scale * n + cx * scale;
-        if (at(cx, cy)) {
-          for (var k = 0; k < scale; k++) {
-            out.fillRange(from + k * n, from + k * n + scale, 255);
-          }
-          continue;
+  /// The points row by row, neighbours in a row together.
+  void runs(void Function(int x, int y, int length) each) {
+    for (var y = 0; y < size; y++) {
+      for (var x = 0; x < size; x++) {
+        if (!at(x, y)) continue;
+        final from = x;
+        while (x < size && at(x, y)) {
+          x++;
         }
-        final l = v(cx - 1, cy), r = v(cx + 1, cy), u = v(cx, cy - 1), d = v(cx, cy + 1);
-        final lu = v(cx - 1, cy - 1), ru = v(cx + 1, cy - 1), ld = v(cx - 1, cy + 1), rd = v(cx + 1, cy + 1);
-        if (l + r + u + d + lu + ru + ld + rd == 0) continue; // far from the area: most points
-        for (var ky = 0; ky < scale; ky++) {
-          // The mean of the four nearest points, by distance; this one is 0.
-          final dy = (ky + 0.5) / scale - 0.5, fy = dy.abs(), side = dy < 0 ? u : d;
-          for (var kx = 0; kx < scale; kx++) {
-            final dx = (kx + 0.5) / scale - 0.5, fx = dx.abs();
-            final corner = dy < 0 ? (dx < 0 ? lu : ru) : (dx < 0 ? ld : rd);
-            final mean = (dx < 0 ? l : r) * fx * (1 - fy) + side * fy * (1 - fx) + corner * fx * fy;
-            out[from + ky * n + kx] = (mean * 2 * 255).round().clamp(0, 255);
-          }
-        }
+        each(from, y, x - from);
       }
     }
-    return out;
   }
 
   @override

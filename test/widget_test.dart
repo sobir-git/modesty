@@ -217,10 +217,12 @@ void main() {
         expect((made.width, made.height), (400, 200));
         final px = (await made.toByteData())!;
         int at(int x, int y) => px.getUint8((y * 400 + x) * 4);
-        for (var x = 20; x < 195; x++) {
+        for (var x = 20; x < 200; x++) {
           expect(at(x, 100), inInclusiveRange(90, 165), reason: 'blurred at $x');
         }
-        for (var x = 215; x < 400; x++) {
+        // A soft edge in the half point around the area, which ends at 200: 5 pixels.
+        expect((at(201, 100) - 255 * (201 ~/ 2 % 2)).abs(), greaterThan((at(204, 100) - 255 * (204 ~/ 2 % 2)).abs()));
+        for (var x = 206; x < 400; x++) {
           expect(at(x, 100), x ~/ 2 % 2 == 0 ? 0 : 255, reason: 'untouched at $x');
         }
       });

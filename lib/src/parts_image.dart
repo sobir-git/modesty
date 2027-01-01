@@ -52,11 +52,11 @@ class ModestPartsImage extends ImageProvider<ModestPartsKey> {
   Future<ImageInfo> _load(ImageStreamCompleter source) {
     final done = Completer<ImageInfo>();
     late final ImageStreamListener listener;
-    listener = ImageStreamListener((info, _) async {
+    listener = ImageStreamListener((info, _) {
       if (done.isCompleted) return info.dispose();
       source.removeListener(listener);
       try {
-        done.complete(ImageInfo(image: await blurParts(info.image, area, strength: strength), scale: info.scale));
+        done.complete(ImageInfo(image: blurParts(info.image, area, strength: strength), scale: info.scale));
       } catch (e, s) {
         done.completeError(e, s);
       } finally {
@@ -94,41 +94,76 @@ class ModestPartsKey {
 }
 
 /// A copy of [picture] with the parts in [area] blurred.
-Future<ui.Image> blurParts(ui.Image picture, ModestyArea area, {double strength = ModestPartsImage.defaultStrength}) async {
-  const scale = 4, n = ModestyArea.size * scale;
-  final soft = area.soft(scale: scale);
-  final rgba = Uint8List(n * n * 4);
-  for (var i = 0; i < soft.length; i++) {
-    rgba.fillRange(i * 4, i * 4 + 4, soft[i]); // white, premultiplied
-  }
-  final ready = Completer<ui.Image>();
-  ui.decodeImageFromPixels(rgba, n, n, ui.PixelFormat.rgba8888, ready.complete);
-  final cover = await ready.future;
+///
+/// It is drawn on the GPU and stays there: nothing waits for it, and no
+/// pixels are copied back, which took most of the time for a large picture.
+/// A heavy blur has no fine detail, so it is made small ([_patch] pixels a
+/// side) and laid over the parts.
+ui.Image blurParts(ui.Image picture, ModestyArea area, {double strength = ModestPartsImage.defaultStrength}) {
   final w = picture.width, h = picture.height;
   final all = Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble());
+  final small = Rect.fromLTWH(0, 0, _patch.toDouble(), _patch.toDouble());
   final sigma = math.max(1.0, math.max(w, h) * strength);
+  final points = Path();
+  area.runs((x, y, length) => points.addRect(Rect.fromLTWH(x.toDouble(), y.toDouble(), length.toDouble(), 1)));
+
+  const n = ModestyArea.size;
+  final white = Paint()..color = const Color(0xFFFFFFFF);
+  final flat = Paint()
+    ..color = const Color(0xFFFFFFFF)
+    ..isAntiAlias = false;
+  final grid = _draw(n, n, (c) => c.drawPath(points, flat));
+  ui.Image? patch;
+  try {
+    patch = _draw(_patch, _patch, (c) {
+      c
+        // The blur is a layer of its own: as a filter of the paint it would end at the picture's edge.
+        ..saveLayer(
+          small,
+          Paint()
+            ..imageFilter = ui.ImageFilter.blur(
+              sigmaX: sigma * _patch / w,
+              sigmaY: sigma * _patch / h,
+              tileMode: TileMode.clamp,
+            ),
+        )
+        ..drawImageRect(picture, all, small, Paint()..filterQuality = FilterQuality.medium)
+        ..restore()
+        // What stays: the points themselves, and a soft edge in the half point around them. The grid drawn larger is
+        // 1/2 at a point's edge and 0 in the middle of the next, so twice that fades from 1 to 0.
+        ..saveLayer(small, Paint()..blendMode = BlendMode.dstIn)
+        ..drawImageRect(
+          grid,
+          Rect.fromLTWH(0, 0, n.toDouble(), n.toDouble()),
+          small,
+          Paint()
+            ..filterQuality = FilterQuality.low
+            ..colorFilter = const ColorFilter.matrix([0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 2, 0]),
+        )
+        ..scale(_patch / n)
+        ..drawPath(points, flat)
+        ..restore();
+    });
+    return _draw(w, h, (c) {
+      c
+        ..drawImage(picture, Offset.zero, white)
+        ..drawImageRect(patch!, small, all, Paint()..filterQuality = FilterQuality.low);
+    });
+  } finally {
+    grid.dispose();
+    patch?.dispose();
+  }
+}
+
+const _patch = ModestyArea.size * 4;
+
+ui.Image _draw(int width, int height, void Function(Canvas) paint) {
   final recorder = ui.PictureRecorder();
-  Canvas(recorder)
-    ..drawImage(picture, Offset.zero, Paint())
-    ..saveLayer(all, Paint())
-    // The blur is a layer of its own: as a filter of the paint it would end at the picture's edge.
-    ..saveLayer(all, Paint()..imageFilter = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma, tileMode: TileMode.clamp))
-    ..drawImage(picture, Offset.zero, Paint())
-    ..restore()
-    ..drawImageRect(
-      cover,
-      Rect.fromLTWH(0, 0, n.toDouble(), n.toDouble()),
-      all,
-      Paint()
-        ..blendMode = BlendMode.dstIn
-        ..filterQuality = FilterQuality.low,
-    )
-    ..restore();
+  paint(Canvas(recorder));
   final drawn = recorder.endRecording();
   try {
-    return await drawn.toImage(w, h);
+    return drawn.toImageSync(width, height);
   } finally {
     drawn.dispose();
-    cover.dispose();
   }
 }
