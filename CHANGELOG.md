@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0
+
+- **Half the work in videos:** four checks a second instead of eight, each of the whole frame. Reading the video as one story makes up for most of the difference (MODEL_CARD.md, "Video"). The enlarged views of 0.9.0 are gone: small, distant people are not worth a check of their own.
+- **Round outlines:** blurred parts in photos and videos no longer show the steps of the model's grid. They cover as much as before, no small part gets lost, and the GPU has nothing more to do.
+- Breaking, for a `ModestVideoPlayer` of your own: `ModestVideoFrame.view`, `small` and `checked` are gone again. `ModestyArea.bytes` holds the round outline, 128 and more for all of the blur; `ModestyArea.runs` is gone.
+
 ## 0.9.0
 
 - **A video is read as one story, not as single pictures.** The checks of one scene decide together when the blur starts and ends. What lies between two checks is covered by what either of them needs, so the blur is there before the first sensitive check. A cut to another scene starts afresh.

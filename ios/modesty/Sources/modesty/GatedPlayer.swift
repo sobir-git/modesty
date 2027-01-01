@@ -5,15 +5,14 @@ import Flutter
 import ImageIO
 import QuartzCore
 
-/// AVPlayer plays the sound and keeps the time; its pictures come here and not to the screen. Eight times
+/// AVPlayer plays the sound and keeps the time; its pictures come here and not to the screen. Four times
 /// in a second of video a small copy of one goes to the model, and that picture and those up to the next
 /// check wait here until the answer. With the answer may come the parts to blur in all of them. Without
 /// "safe" the last approved picture stays. Sound goes on. The pictures are fetched a little before their
 /// time, so the next check is usually known when the first of them must show. Main thread only.
 final class GatedPlayer: NSObject {
-  /// Between two checks; the second one on a phone where a check takes longer than `slow` seconds.
-  private static let fastEvery: Int64 = 125_000, slowEvery: Int64 = 250_000
-  private static let slow = 0.06
+  /// Between two checks, in microseconds.
+  private static let every: Int64 = 250_000
 
   /// Without an answer a picture counts as sensitive. The first answer may wait for the model to load.
   private static let firstWait = 9.0, wait = 4.0
@@ -43,7 +42,6 @@ final class GatedPlayer: NSObject {
   private final class Check {
     let token: Int
     let first: CVPixelBuffer
-    let asked = CACurrentMediaTime()
     var answered = false, safe = false, due = false
     var blur: CIImage?
     var giveUp: DispatchWorkItem?
@@ -55,23 +53,15 @@ final class GatedPlayer: NSObject {
 
   /// How far before its time a picture is fetched, when the player has it; and how long before its time it
   /// must be decided.
-  private static let ahead = 0.2, soon = 0.04
+  private static let ahead = 0.3, soon = 0.04
 
   /// Pictures in memory at the same time.
   private static let most = 14
 
-  /// The parts of a picture that the model sees enlarged, for an upright, a wide and a nearly square one:
-  /// left, top, width and height as shares of it. They overlap.
-  private static let partsOf: [[[Double]]] = [
-    [[0, 0, 1, 0.6], [0, 0.4, 1, 0.6]], [[0, 0, 0.6, 1], [0.4, 0, 0.6, 1]],
-    [[0.15, 0, 0.7, 0.7], [0.15, 0.3, 0.7, 0.7]],
-  ]
-
   // The gate.
   private var waiting: [(buffer: CVPixelBuffer, at: Int64, check: Check)] = []
   private var newest: Check?
-  private var took = 0.0, known = false
-  private var token = 0, count = 0
+  private var token = 0
   private var answered = false, shown = false
   private var next = Int64.min, last = Int64.min
   private var fetched = CMTime.invalid
@@ -189,13 +179,6 @@ final class GatedPlayer: NSObject {
     release()
   }
 
-  /// The model is done with this picture. The answer may still wait for the next one.
-  func checked(token: Int) {
-    // The first one may have waited for the model to load.
-    if let check = find(token), known { took = CACurrentMediaTime() - check.asked }
-    known = true
-  }
-
   /// The picture of this check as a JPEG. Ask before `decide`.
   func copy(token: Int, _ answer: @escaping (Data?) -> Void) {
     guard !closed, let check = find(token), !check.answered else { return answer(nil) }
@@ -283,14 +266,11 @@ final class GatedPlayer: NSObject {
     if let upright = upright, upright != (CVPixelBufferGetHeight(buffer) > CVPixelBufferGetWidth(buffer)) { return }
     last = at
     if newest == nil || at >= next {
-      let view = count % 2 == 0 ? nil : Self.parts(of: buffer)[count / 2 % 2]
-      count += 1
-      let every = took > Self.slow ? Self.slowEvery : Self.fastEvery
-      next = (Int64((Double(at) / Double(every)).rounded(.down)) + 1) * every
+      next = (Int64((Double(at) / Double(Self.every)).rounded(.down)) + 1) * Self.every
       token += 1
       let check = Check(token: token, first: buffer)
       newest = check
-      if let rgba = Self.shrink(buffer, view: view), let small = Self.shrink(buffer, side: Painter.map) {
+      if let rgba = Self.shrink(buffer) {
         let work = DispatchWorkItem { [weak self, weak check] in
           check?.answered = true
           self?.release()
@@ -298,12 +278,7 @@ final class GatedPlayer: NSObject {
         check.giveUp = work
         DispatchQueue.main.asyncAfter(
           deadline: .now() + (answered ? Self.wait : Self.firstWait), execute: work)
-        var values: [String: Any] = [
-          "token": token, "at": at, "rgba": FlutterStandardTypedData(bytes: rgba),
-          "small": FlutterStandardTypedData(bytes: small),
-        ]
-        if let view = view { values["view"] = view }
-        send("frame", values)
+        send("frame", ["token": token, "at": at, "rgba": FlutterStandardTypedData(bytes: rgba)])
       } else {
         check.answered = true
       }
@@ -344,12 +319,6 @@ final class GatedPlayer: NSObject {
     next = .min
     last = .min
     fetched = .invalid
-    count = 0
-  }
-
-  private static func parts(of buffer: CVPixelBuffer) -> [[Double]] {
-    let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
-    return partsOf[h * 5 >= w * 6 ? 0 : w * 5 >= h * 6 ? 1 : 2]
   }
 
   private func show(_ buffer: CVPixelBuffer, at: Int64, blur: CIImage?) {
@@ -383,16 +352,14 @@ final class GatedPlayer: NSObject {
     }
   }
 
-  /// The picture, or a part of it, as the model wants it: RGBA, the top row first.
-  static func shrink(_ buffer: CVPixelBuffer, view: [Double]? = nil, side: Int = 160) -> Data? {
+  /// The picture as the model wants it: RGBA, the top row first.
+  static func shrink(_ buffer: CVPixelBuffer, side: Int = 160) -> Data? {
     CVPixelBufferLockBaseAddress(buffer, .readOnly)
     defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
     guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
-    let w = Double(CVPixelBufferGetWidth(buffer)), h = Double(CVPixelBufferGetHeight(buffer))
-    let part = view ?? [0, 0, 1, 1], row = CVPixelBufferGetBytesPerRow(buffer)
     var from = vImage_Buffer(
-      data: base + Int(part[1] * h) * row + Int(part[0] * w) * 4, height: vImagePixelCount(part[3] * h),
-      width: vImagePixelCount(part[2] * w), rowBytes: row)
+      data: base, height: vImagePixelCount(CVPixelBufferGetHeight(buffer)),
+      width: vImagePixelCount(CVPixelBufferGetWidth(buffer)), rowBytes: CVPixelBufferGetBytesPerRow(buffer))
     var rgba = Data(count: side * side * 4)
     let ok = rgba.withUnsafeMutableBytes { bytes -> Bool in
       var to = vImage_Buffer(

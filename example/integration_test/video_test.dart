@@ -39,18 +39,7 @@ class Eyes implements ModestyRuntime {
     await gate?.future;
     final middle = colour(input, 80, 80);
     if (inRed != null && middle == 'red') {
-      // It may see an enlarged part of the frame: the white square tells which. A quarter of a whole frame is white.
-      int white(bool across) => Iterable<int>.generate(160)
-          .takeWhile((i) => colour(input, across ? i : 5, across ? 5 : i) == 'white')
-          .length;
-      final w = white(true) / 40, h = white(false) / 40;
-      if (w == 0 || h == 0) return const ModestyScore(0.1, 1000);
-      return ModestyScore(0.9, 1000,
-          area: ModestyArea.fromMap([
-            for (var y = 0; y < 40; y++)
-              for (var x = 0; x < 40; x++)
-                x / w < 40 && y / h < 40 && inRed!.at(x ~/ w, y ~/ h) ? 1.0 : 0.0,
-          ]));
+      return ModestyScore(0.9, 1000, area: inRed);
     }
     return ModestyScore(middle == 'green' ? 0.9 : 0.1, 1000);
   }
@@ -127,7 +116,7 @@ void main() {
     return (at[0], at[1]);
   }
 
-  testWidgets('from start to end: 8 checks a second, green never shows', (t) async {
+  testWidgets('from start to end: 4 checks a second, green never shows', (t) async {
     final starts = <ModestVideoStart>[];
     final c = ModestVideoController(url: await file('plain.mp4'), filter: filter, muted: false, onStart: starts.add);
     addTearDown(c.dispose);
@@ -151,7 +140,7 @@ void main() {
     expect((await screen(t)).$1, 'white'); // the cover
     expect(eyes.middles.where((m) => !const ['red', 'green', 'blue'].contains(m)), isEmpty);
     expect(eyes.middles.where((m) => m == 'green').length, inInclusiveRange(3, 9));
-    expect(c.checks.frames, inInclusiveRange(20, 52)); // 4 a second where a check is slow
+    expect(c.checks.frames, inInclusiveRange(20, 28));
     unawaited(c.play());
     await until(t, 'plays again', () => c.playing && c.position.inMilliseconds > 300);
     expect((await screen(t)).$1, 'red');

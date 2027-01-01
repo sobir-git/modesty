@@ -11,7 +11,6 @@ class VideoCheck {
     required this.grey,
     required this.score,
     this.map,
-    this.view,
     this.unknown = false,
   });
 
@@ -23,17 +22,13 @@ class VideoCheck {
   /// Null: the front alone was sure that it is harmless.
   final double? score;
 
-  /// The parts ([ModestyArea.size]² values from 0 to 1) of what the model saw.
+  /// The parts ([ModestyArea.size]² values from 0 to 1) of the frame.
   final Float32List? map;
-
-  /// What the model saw of the frame: left, top, width and height as shares
-  /// of it. Null: all of it.
-  final List<double>? view;
 
   /// Nobody knows what is in it: the whole picture must be hidden.
   final bool unknown;
 
-  Float32List? _parts; // logits over the whole frame; NaN: not seen
+  Float32List? _parts; // as logits
   bool _first = false, _on = false, _sure = false;
 }
 
@@ -83,8 +78,6 @@ class VideoTrack {
   double get _keep => _line - 1.5;
   double get _sure => _line + 1;
 
-  /// An enlarged view counts a little less: it shows no surroundings.
-  static const _closer = 0.3;
   static const _harmless = -3.0;
 
   static final double _partLine = _logit(0.15);
@@ -157,7 +150,7 @@ class VideoTrack {
       _before = null;
     }
     final score = c.score;
-    final v = (score == null ? _harmless : _logit(score)) - (c.view == null ? 0 : _closer);
+    final v = score == null ? _harmless : _logit(score);
     final before = _before;
     c._sure = c.unknown || v >= _sure || (before == null ? v >= _start + 0.5 : (before + v) / 2 >= _start);
     if (c._sure) {
@@ -170,7 +163,8 @@ class VideoTrack {
     }
     _before = v;
     c._on = _on;
-    c._parts = _place(c.map, c.view);
+    final map = c.map;
+    c._parts = map == null ? null : Float32List.fromList([for (final p in map) _logit(p)]);
     _all.add(c);
     while (_all.length > 2 && _all.first.at < _all[_all.length - 2].at - memory) {
       _all.removeAt(0);
@@ -229,10 +223,9 @@ class VideoTrack {
       if (j > k && c._first) break;
       final parts = c._parts;
       if (parts == null) continue;
-      final age = math.pow(0.75, (c.at - here.at).inMicroseconds.abs() / 125000).toDouble();
+      final age = math.pow(0.75, (c.at - here.at).inMicroseconds.abs() / 250000).toDouble();
       for (var i = 0; i < _points; i++) {
         final v = parts[i];
-        if (v.isNaN) continue;
         final w = age * _alike[(c.grey[i] - here.grey[i]).abs()];
         sum[i] += w * v;
         weight[i] += w;
@@ -243,34 +236,5 @@ class VideoTrack {
       final v = sum[i] / weight[i];
       if (v > out[i]) out[i] = v;
     }
-  }
-
-  /// The map of a view, laid over the whole frame.
-  static Float32List? _place(Float32List? map, List<double>? view) {
-    if (map == null) return null;
-    final out = Float32List(_points);
-    if (view == null) {
-      for (var i = 0; i < _points; i++) {
-        out[i] = _logit(map[i]);
-      }
-      return out;
-    }
-    out.fillRange(0, _points, double.nan);
-    final [left, top, width, height] = view;
-    final logits = Float32List.fromList([for (final v in map) _logit(v)]);
-    for (var y = 0; y < side; y++) {
-      final v = ((y + 0.5) / side - top) / height;
-      if (v <= 0 || v >= 1) continue;
-      final py = (v * side - 0.5).clamp(0.0, side - 1.0), y0 = math.min(py.floor(), side - 2), fy = py - y0;
-      for (var x = 0; x < side; x++) {
-        final u = ((x + 0.5) / side - left) / width;
-        if (u <= 0 || u >= 1) continue;
-        final px = (u * side - 0.5).clamp(0.0, side - 1.0), x0 = math.min(px.floor(), side - 2), fx = px - x0;
-        final i = y0 * side + x0;
-        out[y * side + x] = (logits[i] * (1 - fx) + logits[i + 1] * fx) * (1 - fy) +
-            (logits[i + side] * (1 - fx) + logits[i + side + 1] * fx) * fy;
-      }
-    }
-    return out;
   }
 }

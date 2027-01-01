@@ -54,14 +54,19 @@ The scores are not calibrated probabilities.
 
 `ModestVideo` (`lib/src/track.dart`) puts the answers for one scene together. Measured on product videos; the first two lines against a look by eye, and only on videos that did not choose the settings:
 
-| | 0.8.0 | 0.9.0 |
+| | 0.8.0 | 0.10.0 |
 | --- | --- | --- |
-| Immodest time without any blur | 10.5 % | 8.3 % |
-| Harmless time with some blur | 13.0 % | 14.4 % |
-| Blurred area for which the model saw no reason | about half | 20–27 % |
-| Moments in which the blur of a still picture jumps (more than 1 % of the picture) | 28 % | 7 % |
+| Immodest time without any blur | 10.5 % | 10.0 % |
+| Harmless time with some blur | 13.0 % | 12.1 % |
+| Blurred area for which the model saw no reason | about half | 21–24 % |
+| Moments in which the blur of a still picture jumps (more than 1 % of the picture) | 28 % | about 9 % |
+| Checks a second | 8 | 4 |
 
-The gain in the first line is small: most of what stays open are people the model does not recognise at all, and no rule about time can add them. With the margin gone, about 4 % of the area the model itself marks is open for a moment while people move (1.2 % before). Following the movement with a search between two checks was no better than covering both ends of it.
+Most of what stays open are people the model does not recognise at all, and no rule about time can add them. With the margin of 0.8.0 gone, about 3 % of the area the model itself marks is open for a moment while people move (1.2 % before). Eight checks a second would leave 9.4 % of the immodest time open, for twice the work. Following the movement with a search between two checks was no better than covering both ends of it.
+
+### The outline
+
+The 40 × 40 points of the map are softened with a bell curve one point wide before they are drawn. On photos that did not choose the settings, the round outline leaves 9.5 % of the marked area open (the grid itself: 10.1 %) and blurs 23.0 % of the picture (22.3 %). It costs the processor about 0.04 ms for a picture on a laptop.
 
 ## Preprocessing must match
 

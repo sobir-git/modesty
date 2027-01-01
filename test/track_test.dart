@@ -23,15 +23,14 @@ void main() {
     t = VideoTrack();
     at = 0;
   });
-  void add(double? score, {int? part, int x = 10, int scene = 0, List<double>? view, Float32List? map}) {
+  void add(double? score, {int? part, int x = 10, int scene = 0, Float32List? map}) {
     t.add(VideoCheck(
       at: Duration(milliseconds: at),
       grey: _grey(x: x, scene: scene),
       score: score,
-      view: view,
       map: map ?? (part == null ? null : _map((u, v) => _square(u, v, part))),
     ));
-    at += 125;
+    at += 250;
   }
 
   test('between two checks both ends are covered, wherever the person is in between', () {
@@ -71,7 +70,7 @@ void main() {
 
   test('a blur ends after a clearly harmless second', () {
     add(0.9, part: 10);
-    for (var i = 0; i < 8; i++) {
+    for (var i = 0; i < 4; i++) {
       add(0.05, map: Float32List(1600)); // the first one still counts as doubtful, right after a sure one
       expect(t.on, isTrue, reason: '$i');
     }
@@ -96,15 +95,6 @@ void main() {
       add(0.9, part: 28, x: 28);
     }
     expect(t.cover().area!.at(8, 20), isFalse);
-  });
-
-  test('what an enlarged view finds is laid at its place', () {
-    add(0.02, map: Float32List(1600));
-    add(0.95, view: [0.4, 0, 0.6, 1], map: _map((x, y) => x < 20 && y < 20));
-    final a = t.cover(last: true).area!;
-    // 0.4 to 0.7 of the width, 0 to 0.5 of the height
-    expect([a.at(18, 5), a.at(26, 18)], [true, true]);
-    expect([a.at(13, 5), a.at(30, 5), a.at(20, 22)], [false, false, false]);
   });
 
   test('nobody knows what is in it: everything is hidden, at both ends', () {

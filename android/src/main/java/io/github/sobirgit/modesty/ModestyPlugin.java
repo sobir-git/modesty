@@ -79,9 +79,6 @@ public final class ModestyPlugin implements FlutterPlugin, MethodChannel.MethodC
             Boolean.TRUE.equals(call.argument("safe")),
             call.argument("blur"));
         break;
-      case "checked":
-        p.checked(((Number) call.argument("token")).intValue());
-        break;
       case "copy":
         p.copy(((Number) call.argument("token")).intValue(), result::success);
         return;

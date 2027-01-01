@@ -109,10 +109,9 @@ typedef ModestVideoSampler = ValueChanged<Uint8List>? Function(Duration at, Mode
 /// playback can be shown inline and full screen, and paused from outside
 /// (for example when a gallery page scrolls away).
 ///
-/// Every picture is approved before it shows: eight times in a second of video
-/// (four on a phone where a check takes long) the player holds one frame back,
-/// and [filter] checks it on the phone. Every second check looks at an enlarged
-/// part of the frame, where small people are. The player works ahead of the
+/// Every picture is approved before it shows: four times in a second of video
+/// the player holds one frame back, and [filter] checks it on the phone. The
+/// player works ahead of the
 /// screen, so what is found in the next check already counts for the pictures
 /// before it; and the checks of one scene are read together, not one by one.
 ///
@@ -252,7 +251,7 @@ class ModestVideoController extends ChangeNotifier {
 
   /// Verdicts by place and by what the model saw of the frame, for a part that
   /// plays again. Of a long video only the start is kept.
-  final _seen = <(Duration, double, double), ModestyResult>{};
+  final _seen = <Duration, ModestyResult>{};
   static const _maxSeen = 600;
 
   bool _disposed = false;
@@ -502,17 +501,15 @@ class ModestVideoController extends ChangeNotifier {
     final watch = Stopwatch()..start();
     final grey = _grey(f);
     final whole = _track.looksCloser(grey);
-    final place = (f.at, f.view?[0] ?? -1.0, f.view?[1] ?? -1.0);
-    var known = _seen[place];
+    var known = _seen[f.at];
     if (whole && (known?.early ?? false)) known = null;
     final r = known ?? await filter.checkPixels(f.rgba, whole: whole);
     if (_disposed || _player != p) return;
-    f.checked?.call();
-    if (_seen.length < _maxSeen || _seen.containsKey(place)) _seen[place] = r;
+    if (_seen.length < _maxSeen || _seen.containsKey(f.at)) _seen[f.at] = r;
     if (known == null) {
       _frames++;
       if (!first && watch.elapsed > quick) _late += watch.elapsed - quick;
-      if (_jumps == jumps && r.source == ModestySource.model && f.view == null) _sample(f, r);
+      if (_jumps == jumps && r.source == ModestySource.model) _sample(f, r);
     }
     if (_jumps != jumps) return;
     // Plays again from the start: nothing comes after the frame that waits.
@@ -524,7 +521,6 @@ class ModestVideoController extends ChangeNotifier {
       grey: grey,
       score: r.source != ModestySource.model || r.early ? null : r.score,
       map: map,
-      view: f.view,
       unknown: r.obscured && map == null,
     ));
     final before = _held;
@@ -574,12 +570,7 @@ class ModestVideoController extends ChangeNotifier {
     const n = VideoTrack.side;
     final out = Uint8List(n * n);
     int at(Uint8List p, int i) => (299 * p[i] + 587 * p[i + 1] + 114 * p[i + 2]) ~/ 1000;
-    final small = f.small;
-    if (small != null && small.length == n * n * 4) {
-      for (var i = 0; i < out.length; i++) {
-        out[i] = at(small, i * 4);
-      }
-    } else if (f.rgba.length == ModestyModel.inputLength) {
+    if (f.rgba.length == ModestyModel.inputLength) {
       const k = ModestyModel.inputSize ~/ n;
       for (var i = 0; i < out.length; i++) {
         var sum = 0;

@@ -12,33 +12,19 @@ import 'model.dart';
 /// A frame that the player holds back (with those that follow, up to the next
 /// one it gives) until [decide] is called.
 class ModestVideoFrame {
-  ModestVideoFrame(this.at, this.rgba, this.decide, {this.copy, this.view, this.small, this.due, this.checked});
+  ModestVideoFrame(this.at, this.rgba, this.decide, {this.copy, this.due});
 
   /// Its place in the video.
   final Duration at;
 
-  /// A small copy as the model wants it ([ModestyModel.inputLength] bytes):
-  /// the whole frame, or the part in [view], so that a small person is seen
-  /// too.
+  /// A small copy as the model wants it ([ModestyModel.inputLength] bytes).
   final Uint8List rgba;
-
-  /// Left, top, width and height of what [rgba] shows, as shares of the frame.
-  /// Null: all of it.
-  final List<double>? view;
-
-  /// The whole frame, [ModestyArea.size] pixels a side, RGBA. It may be left
-  /// out when [view] is null.
-  final Uint8List? small;
 
   /// Done when the player cannot wait any longer for the next frame to check:
   /// answer with what is known. Null: answer as soon as this frame is checked.
   /// Otherwise the answer waits for the next frame, and covers what is found
   /// at either end.
   final Future<void>? due;
-
-  /// Call it when the model is done with this frame, also when the answer
-  /// still waits: the player checks less often on a slow phone.
-  final VoidCallback? checked;
 
   /// True: the player shows it, and what follows until the next frame that it
   /// holds back. With an area, that part of all these pictures is blurred.
@@ -53,9 +39,8 @@ class ModestVideoFrame {
 
 /// The player a [ModestVideoController] drives; tests pass a fake.
 ///
-/// It shows nothing that was not approved: eight times in a second of video
-/// (four on a phone where a check takes long) it gives a frame to [onFrame] and
-/// waits for the answer. It works a little ahead of the screen, so it gives the
+/// It shows nothing that was not approved: four times in a second of video it gives a
+/// frame to [onFrame] and waits for the answer. It works a little ahead of the screen, so it gives the
 /// next one too before it shows the first. Sound and time go on meanwhile.
 ///
 /// [setLooping], [setVolume], [play] and [pause] may be called before
@@ -215,10 +200,7 @@ class PlatformModestPlayer extends ChangeNotifier implements ModestVideoPlayer {
         if (onFrame == null) return decide(false);
         onFrame(ModestVideoFrame(Duration(microseconds: values['at'] as int), values['rgba'] as Uint8List, decide,
             copy: () => _copy(token),
-            view: (values['view'] as List?)?.cast<double>(),
-            small: values['small'] as Uint8List?,
-            due: (_waiting[token] = Completer<void>()).future,
-            checked: () => _call('checked', {'token': token}).ignore()));
+            due: (_waiting[token] = Completer<void>()).future));
         _waiting.removeWhere((t, _) => t < token - 50); // left behind by a jump
         return;
       case 'due':

@@ -150,10 +150,6 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
     gate.decide(token, safe, blur);
   }
 
-  void checked(int token) {
-    gate.checked(token);
-  }
-
   /** The frame that waits for its answer, as a JPEG. Ask before {@link #decide}. */
   void copy(int token, Answer answer) {
     if (closed || !gate.copy(token)) {
@@ -179,7 +175,7 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
   // From the drawing thread.
 
   @Override
-  public void onHeld(int token, long atUs, byte[] rgba, float[] view, byte[] small) {
+  public void onHeld(int token, long atUs, byte[] rgba) {
     main.post(
         () -> {
           if (closed) return;
@@ -187,8 +183,6 @@ final class GatedPlayer implements Player.Listener, FrameGate.Listener {
           v.put("token", token);
           v.put("at", atUs);
           v.put("rgba", rgba);
-          if (view != null) v.put("view", new double[] {view[0], view[1], view[2], view[3]});
-          v.put("small", small);
           events.send("frame", v);
         });
   }

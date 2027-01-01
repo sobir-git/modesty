@@ -22,7 +22,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * The only way from the decoder to the screen. Eight times in a second of video it gives a small copy of
+ * The only way from the decoder to the screen. Four times in a second of video it gives a small copy of
  * one frame to the model, and that frame and those up to the next check wait here until the answer. With
  * the answer may come the parts to blur in all of them. Without "safe" the last approved picture stays.
  * Sound goes on.
@@ -33,11 +33,8 @@ import java.util.concurrent.TimeUnit;
 @OptIn(markerClass = UnstableApi.class)
 final class FrameGate implements GlEffect {
   interface Listener {
-    /**
-     * On the drawing thread: answer with {@link #decide}. The copy shows the whole frame, or the part in
-     * {@code view} (left, top, width and height as shares of it); {@code small} always shows all of it.
-     */
-    void onHeld(int token, long atUs, byte[] rgba, float[] view, byte[] small);
+    /** On the drawing thread: answer with {@link #decide}. */
+    void onHeld(int token, long atUs, byte[] rgba);
 
     /** On the drawing thread: the answer for this frame cannot wait for the next one. */
     void onDue(int token);
@@ -63,10 +60,8 @@ final class FrameGate implements GlEffect {
 
   static final int SIDE = 160;
 
-  /** Between two checks; the second one on a phone where a check takes longer than {@link #SLOW_MS}. */
-  static final long EVERY_US = 125_000, EVERY_SLOW_US = 250_000;
-
-  private static final long SLOW_MS = 60;
+  /** Between two checks. */
+  static final long EVERY_US = 250_000;
 
   /** The side of the map of parts to blur: one byte for each point, 255 = blur, the top row first. */
   static final int MAP = 40;
@@ -77,16 +72,6 @@ final class FrameGate implements GlEffect {
   /** How strong the blur is: sigma as a share of the longer side. */
   private static final float STRENGTH = 1 / 17f;
 
-  /**
-   * The parts of a frame that the model sees enlarged, for an upright, a wide and a nearly square one:
-   * left, top, width and height. They overlap.
-   */
-  private static final float[][][] PARTS_OF = {
-    {{0, 0, 1, 0.6f}, {0, 0.4f, 1, 0.6f}},
-    {{0, 0, 0.6f, 1}, {0.4f, 0, 0.6f, 1}},
-    {{0.15f, 0, 0.7f, 0.7f}, {0.15f, 0.3f, 0.7f, 0.7f}}
-  };
-
   /** The longer side of a copy ({@link #copy}). */
   private static final int COPY_SIDE = 1280;
 
@@ -94,7 +79,7 @@ final class FrameGate implements GlEffect {
   private static final long FIRST_WAIT_MS = 9_000, WAIT_MS = 4_000;
 
   /** Frames in work: those up to the next check, and those that are ready and wait for their time. */
-  private static final int FRAMES = 10;
+  private static final int FRAMES = 12;
 
   /** The next frame to check did not come for so long, and nothing is left to show: do without it. */
   private static final long ALONE_MS = 50;
@@ -122,8 +107,7 @@ final class FrameGate implements GlEffect {
 
   private final ArrayDeque<Check> open = new ArrayDeque<>();
   private int token;
-  private boolean answered, known;
-  private long took;
+  private boolean answered;
   private volatile int jumps;
   private volatile boolean closed;
 
@@ -161,16 +145,6 @@ final class FrameGate implements GlEffect {
       c.answered = answered = true;
     }
     wake();
-  }
-
-  /** The model is done with this frame. The answer may still wait for the next one. */
-  void checked(int token) {
-    synchronized (lock) {
-      Check c = find(token);
-      // The first one may have waited for the model to load.
-      if (c != null && known) took = (System.nanoTime() - c.asked) / 1_000_000;
-      known = true;
-    }
   }
 
   /** The video goes to another place: the frames that wait are not needed any more. */
@@ -246,10 +220,10 @@ final class FrameGate implements GlEffect {
 
     /** 4 x 4 samples for each pixel of the small copy: one alone would skip most of the picture. */
     private static final String SHRINK =
-        "precision highp float; varying vec2 at; uniform sampler2D frame; uniform float size; uniform vec4 part;"
+        "precision highp float; varying vec2 at; uniform sampler2D frame; uniform float size;"
             + "void main() { vec3 sum = vec3(0.0);"
             + "for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++)"
-            + "sum += texture2D(frame, part.xy + part.zw * (at + (vec2(float(x), float(y)) - 1.5) / size)).rgb;"
+            + "sum += texture2D(frame, at + (vec2(float(x), float(y)) - 1.5) / size).rgb;"
             + "gl_FragColor = vec4(sum / 16.0, 1.0); }";
 
     /** Half of a soft blur: across or down. Two small steps, because a large program takes long to get ready. */
@@ -276,12 +250,9 @@ final class FrameGate implements GlEffect {
     private int less, lessFbo, half, halfFbo, soft, softFbo, map;
 
     private byte[] blur;
-    private final ByteBuffer fewPixels = ByteBuffer.allocateDirect(MAP * MAP * 4);
-    private long every = EVERY_US;
     private int width, height;
     private int since = -1;
     private long next = Long.MIN_VALUE, last = Long.MIN_VALUE;
-    private int count;
     private boolean shown, released, ended;
     private long arrived;
 
@@ -412,34 +383,17 @@ final class FrameGate implements GlEffect {
     private void forget() {
       newest = null;
       next = Long.MIN_VALUE;
-      count = 0;
     }
 
     private void check(int frame, long atUs) throws GlUtil.GlException {
-      // Whole, a part, whole, the other part.
-      float[] view = count % 2 == 0 ? null : PARTS_OF[shape()][count / 2 % 2];
-      count++;
-      byte[] rgba = read(frame, view);
-      // All of it, for the package to see whether the picture changed.
-      if (view != null) {
-        GlUtil.focusFramebufferUsingCurrentContext(smallFbo, SIDE, SIDE);
-        shrinkTo(SIDE, 1, frame, null);
-      }
-      GlUtil.focusFramebufferUsingCurrentContext(lessFbo, MAP, MAP);
-      shrinkTo(MAP, 0, small, null);
-      byte[] few = pixels(MAP, fewPixels);
+      byte[] rgba = read(frame);
       synchronized (lock) {
         newest = new Check(++token);
         open.add(newest);
-        every = took > SLOW_MS ? EVERY_SLOW_US : EVERY_US;
       }
-      next = (Math.floorDiv(atUs, every) + 1) * every;
+      next = (Math.floorDiv(atUs, EVERY_US) + 1) * EVERY_US;
       later((answered ? WAIT_MS : FIRST_WAIT_MS) + 1);
-      listener.onHeld(newest.token, atUs, rgba, view, few);
-    }
-
-    private int shape() {
-      return height * 5L >= width * 6L ? 0 : width * 5L >= height * 6L ? 1 : 2;
+      listener.onHeld(newest.token, atUs, rgba);
     }
 
     /** From {@link #wake} and {@link #later}. */
@@ -592,9 +546,9 @@ final class FrameGate implements GlEffect {
     /** The frame with the parts of the map blurred, into another picture. */
     private void drawParts(int frame, int to) throws GlUtil.GlException {
       GlUtil.focusFramebufferUsingCurrentContext(smallFbo, SIDE, SIDE);
-      shrinkTo(SIDE, 1, frame, null);
+      shrinkTo(SIDE, 1, frame);
       GlUtil.focusFramebufferUsingCurrentContext(lessFbo, MAP, MAP);
-      shrinkTo(MAP, 0, small, null);
+      shrinkTo(MAP, 0, small);
       // As strong on every shape of picture.
       float sigma = Math.max(width, height) * STRENGTH;
       GlUtil.focusFramebufferUsingCurrentContext(halfFbo, SOFT, SOFT);
@@ -610,19 +564,15 @@ final class FrameGate implements GlEffect {
       draw(parts, frame);
     }
 
-    /** The frame, or a part of it, as the model wants it: RGBA, the top row first. */
-    private byte[] read(int frame, float[] view) throws GlUtil.GlException {
+    /** The frame as the model wants it: RGBA, the top row first. */
+    private byte[] read(int frame) throws GlUtil.GlException {
       GlUtil.focusFramebufferUsingCurrentContext(smallFbo, SIDE, SIDE);
-      shrinkTo(SIDE, 1, frame, view);
-      return pixels(SIDE, pixels);
-    }
-
-    private byte[] pixels(int side, ByteBuffer through) throws GlUtil.GlException {
-      byte[] rgba = new byte[side * side * 4];
-      through.clear();
-      GLES20.glReadPixels(0, 0, side, side, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, through);
+      shrinkTo(SIDE, 1, frame);
+      byte[] rgba = new byte[SIDE * SIDE * 4];
+      pixels.clear();
+      GLES20.glReadPixels(0, 0, SIDE, SIDE, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels);
       GlUtil.checkGlError();
-      through.get(rgba);
+      pixels.get(rgba);
       return rgba;
     }
 
@@ -656,14 +606,9 @@ final class FrameGate implements GlEffect {
       }
     }
 
-    /** {@code view}: the part of the frame to take; null = all of it. */
-    private void shrinkTo(int side, float flip, int from, float[] view) throws GlUtil.GlException {
+    private void shrinkTo(int side, float flip, int from) throws GlUtil.GlException {
       shrink.setFloatUniform("size", 4f * side);
       shrink.setFloatUniform("flip", flip);
-      // A view counts from the top, the frame from the bottom.
-      shrink.setFloatsUniform(
-          "part",
-          view == null ? new float[] {0, 0, 1, 1} : new float[] {view[0], 1 - view[1] - view[3], view[2], view[3]});
       draw(shrink, from);
     }
 

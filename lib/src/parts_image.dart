@@ -104,15 +104,10 @@ ui.Image blurParts(ui.Image picture, ModestyArea area, {double strength = Modest
   final all = Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble());
   final small = Rect.fromLTWH(0, 0, _patch.toDouble(), _patch.toDouble());
   final sigma = math.max(1.0, math.max(w, h) * strength);
-  final points = Path();
-  area.runs((x, y, length) => points.addRect(Rect.fromLTWH(x.toDouble(), y.toDouble(), length.toDouble(), 1)));
 
   const n = ModestyArea.size;
   final white = Paint()..color = const Color(0xFFFFFFFF);
-  final flat = Paint()
-    ..color = const Color(0xFFFFFFFF)
-    ..isAntiAlias = false;
-  final grid = _draw(n, n, (c) => c.drawPath(points, flat));
+  final grid = _draw(n, n, (c) => c.drawVertices(_points(area.bytes), BlendMode.dst, white));
   ui.Image? patch;
   try {
     patch = _draw(_patch, _patch, (c) {
@@ -129,8 +124,7 @@ ui.Image blurParts(ui.Image picture, ModestyArea area, {double strength = Modest
         )
         ..drawImageRect(picture, all, small, Paint()..filterQuality = FilterQuality.medium)
         ..restore()
-        // What stays: the points themselves, and a soft edge in the half point around them. The grid drawn larger is
-        // 1/2 at a point's edge and 0 in the middle of the next, so twice that fades from 1 to 0.
+        // What stays: the grid drawn larger, twice as strong, so that the edge is soft ([ModestyArea.bytes]).
         ..saveLayer(small, Paint()..blendMode = BlendMode.dstIn)
         ..drawImageRect(
           grid,
@@ -140,8 +134,6 @@ ui.Image blurParts(ui.Image picture, ModestyArea area, {double strength = Modest
             ..filterQuality = FilterQuality.low
             ..colorFilter = const ColorFilter.matrix([0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 2, 0]),
         )
-        ..scale(_patch / n)
-        ..drawPath(points, flat)
         ..restore();
     });
     return _draw(w, h, (c) {
@@ -156,6 +148,19 @@ ui.Image blurParts(ui.Image picture, ModestyArea area, {double strength = Modest
 }
 
 const _patch = ModestyArea.size * 4;
+
+/// A square for each point that is not empty, as opaque as its value.
+ui.Vertices _points(Uint8List strength) {
+  const n = ModestyArea.size;
+  final some = [for (var i = 0; i < strength.length; i++) if (strength[i] > 0) i];
+  final places = Float32List(some.length * 12), colors = Int32List(some.length * 6);
+  for (var k = 0; k < some.length; k++) {
+    final i = some[k], x = (i % n).toDouble(), y = (i ~/ n).toDouble();
+    places.setAll(k * 12, [x, y, x + 1, y, x, y + 1, x + 1, y, x, y + 1, x + 1, y + 1]);
+    colors.fillRange(k * 6, k * 6 + 6, strength[i] << 24 | 0xFFFFFF);
+  }
+  return ui.Vertices.raw(VertexMode.triangles, places, colors: colors);
+}
 
 ui.Image _draw(int width, int height, void Function(Canvas) paint) {
   final recorder = ui.PictureRecorder();

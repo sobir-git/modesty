@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -199,6 +200,21 @@ void main() {
       expect(find.byType(ModestBlur), findsOneWidget);
     });
 
+    test('the outline is round, and no part gets lost', () {
+      int at(Uint8List b, int x, int y) => b[y * ModestyArea.size + x];
+      ModestyArea where(bool Function(int x, int y) f) => ModestyArea.fromMap([
+            for (var y = 0; y < ModestyArea.size; y++)
+              for (var x = 0; x < ModestyArea.size; x++) f(x, y) ? 1.0 : 0.0,
+          ])!;
+      final square = where((x, y) => x >= 10 && x < 20 && y < 10).bytes;
+      expect([at(square, 15, 5), at(square, 15, 0)], everyElement(greaterThan(200))); // also at the picture's edge
+      expect(at(square, 19, 5), greaterThan(127));
+      expect(at(square, 19, 9), lessThan(127)); // the corner
+      expect([at(square, 23, 5), at(square, 30, 30)], [0, 0]);
+      final dot = where((x, y) => x == 30 && y == 30).bytes;
+      expect(at(dot, 30, 30), 102); // most of the blur, also for a single point
+    });
+
     testWidgets('the picture itself is blurred there and untouched elsewhere', (t) async {
       await t.runAsync(() async {
         // Fine black and white stripes: blurred they are grey.
@@ -217,12 +233,14 @@ void main() {
         expect((made.width, made.height), (400, 200));
         final px = (await made.toByteData())!;
         int at(int x, int y) => px.getUint8((y * 400 + x) * 4);
-        for (var x = 20; x < 200; x++) {
+        for (var x = 20; x < 195; x++) {
           expect(at(x, 100), inInclusiveRange(90, 165), reason: 'blurred at $x');
         }
-        // A soft edge in the half point around the area, which ends at 200: 5 pixels.
-        expect((at(201, 100) - 255 * (201 ~/ 2 % 2)).abs(), greaterThan((at(204, 100) - 255 * (204 ~/ 2 % 2)).abs()));
-        for (var x = 206; x < 400; x++) {
+        // A soft edge around the end of the area at 200; a point is 10 pixels wide.
+        int change(int x) => (at(x, 100) - 255 * (x ~/ 2 % 2)).abs();
+        expect(change(198), greaterThan(change(204)));
+        expect(change(204), greaterThan(change(212)));
+        for (var x = 216; x < 400; x++) {
           expect(at(x, 100), x ~/ 2 % 2 == 0 ? 0 : 255, reason: 'untouched at $x');
         }
       });
