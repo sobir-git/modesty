@@ -8,12 +8,15 @@ class FakeRuntime implements ModestyRuntime {
   int runs = 0;
   Completer<void>? gate;
 
+  /// Given with every score.
+  ModestyArea? area;
+
   @override
   Future<ModestyScore> run(Uint8List input) async {
     runs++;
     if (gate != null) await gate!.future;
     if (input.first == 255) throw const ModestyModelException('inference_failed', 'boom');
-    return ModestyScore(input.first / 100, 1000);
+    return ModestyScore(input.first / 100, 1000, area: area);
   }
 
   @override
@@ -53,3 +56,9 @@ ModestyFilter fakeFilter({
     cache: cache,
   );
 }
+
+/// An area of the points for which [inside] is true.
+ModestyArea areaOf(bool Function(int x, int y) inside) => ModestyArea.fromMap([
+      for (var y = 0; y < ModestyArea.size; y++)
+        for (var x = 0; x < ModestyArea.size; x++) inside(x, y) ? 1.0 : 0.0,
+    ])!;

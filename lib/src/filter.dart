@@ -4,6 +4,7 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'area.dart';
 import 'cache.dart';
 import 'loader.dart';
 import 'model.dart';
@@ -54,7 +55,7 @@ enum ModestyFailurePolicy {
 /// The answer for one image.
 @immutable
 class ModestyResult {
-  const ModestyResult(this.verdict, this.source, {this.score, this.error});
+  const ModestyResult(this.verdict, this.source, {this.score, this.error, this.area, this.early = false});
 
   final ModestyVerdict verdict;
   final ModestySource source;
@@ -68,10 +69,17 @@ class ModestyResult {
   /// `inference_failed`, `decode_failed`, `fetch_failed`.
   final String? error;
 
+  /// The parts to obscure. Null on an obscured picture: nobody knows which
+  /// part it is, so the whole picture must be obscured.
+  final ModestyArea? area;
+
+  /// The first, small part of the model was sure that the picture is harmless.
+  final bool early;
+
   bool get obscured => verdict == ModestyVerdict.obscured;
 
   @override
-  String toString() => 'ModestyResult(${verdict.name}, ${source.name}, score: $score, error: $error)';
+  String toString() => 'ModestyResult(${verdict.name}, ${source.name}, score: $score, area: ${area?.share.toStringAsFixed(2)}, error: $error)';
 }
 
 /// Something the filter did, for logs and analytics.
@@ -145,7 +153,8 @@ class ModestyFilter {
         cache = cache ?? ModestyCache(modelId: ModestyModel.id),
         _startRuntime = runtime,
         _preprocess = preprocess ?? modelInputFromEncoded,
-        assert(threshold > 0 && threshold <= 1);
+        // Below the early line an early answer would be final and still obscured.
+        assert(threshold >= ModestyModel.earlyLine && threshold <= 1);
 
   static ModestyFilter? _shared;
 
@@ -224,11 +233,11 @@ class ModestyFilter {
 
   ModestyResult? _known(String key) {
     final s = cache.exact(key);
-    if (s != null) return _fromScore(s, ModestySource.cache);
+    if (s != null) return _fromScore(s, ModestySource.cache, cache.exactArea(key));
     final group = variantKeyOf(key);
     if (group != null) {
       final g = cache.variant(group);
-      if (g != null && g >= threshold) return ModestyResult(ModestyVerdict.obscured, ModestySource.variant, score: g);
+      if (g != null && g >= threshold) return _fromScore(g, ModestySource.variant, cache.variantArea(group));
     }
     final failed = _failures[key];
     if (failed != null) {
@@ -238,8 +247,9 @@ class ModestyFilter {
     return null;
   }
 
-  ModestyResult _fromScore(double s, ModestySource source) =>
-      ModestyResult(s >= threshold ? ModestyVerdict.obscured : ModestyVerdict.safe, source, score: s);
+  ModestyResult _fromScore(double s, ModestySource source, ModestyArea? area, {bool early = false}) => s >= threshold
+      ? ModestyResult(ModestyVerdict.obscured, source, score: s, area: area)
+      : ModestyResult(ModestyVerdict.safe, source, score: s, early: early);
 
   /// Checks the image at [url]. Pass [bytes] when the app already has them
   /// (a picture made on the phone, a translated copy): then nothing is
@@ -272,7 +282,7 @@ class ModestyFilter {
     if (!enabled) return const ModestyResult(ModestyVerdict.safe, ModestySource.disabled);
     try {
       final s = await (await _getRuntime()).run(rgba);
-      final result = _fromScore(s.score, ModestySource.model);
+      final result = _fromScore(s.score, ModestySource.model, s.area, early: s.early);
       _emit(ModestyEvent(ModestyEventType.scored, key: 'pixels', result: result, inferenceMicros: s.inferenceMicros));
       return result;
     } on ModestyModelException catch (e) {
@@ -327,8 +337,8 @@ class ModestyFilter {
           if (e.reason == 'timeout' || e.reason == 'closed') _dropRuntime(e.reason);
           return _fail(job.key, e.reason, e.message, remember: const Duration(seconds: 30));
         }
-        cache.remember(job.key, variantKeyOf(job.key), s.score);
-        final result = _fromScore(s.score, ModestySource.model);
+        final result = _fromScore(s.score, ModestySource.model, s.area, early: s.early);
+        cache.remember(job.key, variantKeyOf(job.key), s.score, area: result.area);
         _emit(ModestyEvent(ModestyEventType.scored,
             key: job.key,
             result: result,
@@ -387,14 +397,14 @@ class ModestyFilter {
   }
 
   Future<ModestyRuntime> _defaultRuntime() async {
-    final ByteData data;
+    final List<ByteData> files;
     try {
-      data = await rootBundle.load(ModestyModel.asset);
+      files = await Future.wait([rootBundle.load(ModestyModel.frontAsset), rootBundle.load(ModestyModel.backAsset)]);
     } catch (e) {
       throw ModestyModelException('load_failed', 'Model asset missing: $e');
     }
-    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-    return IsolateRuntime.start(bytes, threads: threads);
+    final [front, back] = [for (final d in files) d.buffer.asUint8List(d.offsetInBytes, d.lengthInBytes)];
+    return IsolateRuntime.start(front, back, threads: threads);
   }
 
   void _dropRuntime(String why) {

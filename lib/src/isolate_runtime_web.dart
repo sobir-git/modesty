@@ -9,8 +9,10 @@ class IsolateRuntime implements ModestyRuntime {
   IsolateRuntime._();
 
   static Future<IsolateRuntime> start(
-    Uint8List model, {
-    String pin = ModestyModel.sha256,
+    Uint8List front,
+    Uint8List back, {
+    String frontPin = ModestyModel.frontSha256,
+    String backPin = ModestyModel.backSha256,
     int threads = 2,
   }) async =>
       throw const ModestyModelException('unsupported', 'TensorFlow Lite does not run on the web');

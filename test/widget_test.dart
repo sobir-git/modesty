@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -146,5 +147,83 @@ void main() {
     await t.pumpAndSettle();
     // The running one finishes; the queued one is skipped.
     expect(rt.runs, 1);
+  });
+
+  group('parts', () {
+    const partly = Key('partly');
+    final top = areaOf((x, y) => y < 20), left = areaOf((x, y) => x < 20);
+    Widget parts(ModestyFilter f, String url, {String? derivedFrom, ValueChanged<ModestyArea>? got}) => _app(ModestImage(
+          url: url,
+          derivedFrom: derivedFrom,
+          filter: f,
+          builder: (_) => const ColoredBox(key: _photo, color: Colors.green),
+          partlyBuilder: (_, r) {
+            got?.call(r.area!);
+            return const SizedBox(key: partly);
+          },
+        ));
+
+    testWidgets('with an area the parts are obscured, without one the whole picture', (t) async {
+      final rt = FakeRuntime()..area = top;
+      final f = fakeFilter(runtime: rt, images: {'a': image(0.9), 'b': image(0.9)});
+      await t.pumpWidget(parts(f, 'a'));
+      await t.pumpAndSettle();
+      expect(find.byKey(partly), findsOneWidget);
+      expect(find.byKey(_photo), findsNothing);
+      rt.area = null;
+      await t.pumpWidget(parts(f, 'b'));
+      await t.pumpAndSettle();
+      expect(find.byKey(partly), findsNothing);
+      expect(find.byType(ModestBlur), findsOneWidget);
+    });
+
+    testWidgets('without a builder for parts the whole picture is obscured', (t) async {
+      final f = fakeFilter(runtime: FakeRuntime()..area = top, images: {'a': image(0.9)});
+      await t.pumpWidget(_app(_image(f, 'a')));
+      await t.pumpAndSettle();
+      expect(find.byType(ModestBlur), findsOneWidget);
+    });
+
+    testWidgets('a copy gets the parts of both; all of it when one has none', (t) async {
+      final rt = FakeRuntime()..area = top;
+      final f = fakeFilter(runtime: rt, images: {'original': image(0.9), 'copy': image(0.9), 'copy2': image(0.9)});
+      await f.check('original');
+      rt.area = left;
+      await f.check('copy');
+      rt.area = null;
+      await f.check('copy2');
+      ModestyArea? got;
+      await t.pumpWidget(parts(f, 'copy', derivedFrom: 'original', got: (a) => got = a));
+      expect(got, top | left);
+      await t.pumpWidget(parts(f, 'copy2', derivedFrom: 'original'));
+      expect(find.byType(ModestBlur), findsOneWidget);
+    });
+
+    testWidgets('the picture itself is blurred there and untouched elsewhere', (t) async {
+      await t.runAsync(() async {
+        // Fine black and white stripes: blurred they are grey.
+        final rec = ui.PictureRecorder();
+        final c = ui.Canvas(rec);
+        for (var x = 0; x < 200; x++) {
+          c.drawRect(Rect.fromLTWH(x * 2.0, 0, 2, 200), Paint()..color = x.isEven ? Colors.black : Colors.white);
+        }
+        final stripes = await rec.endRecording().toImage(400, 200);
+        final png = (await stripes.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+        final done = Completer<ui.Image>();
+        ModestPartsImage(MemoryImage(png), left)
+            .resolve(ImageConfiguration.empty)
+            .addListener(ImageStreamListener((i, _) => done.complete(i.image), onError: done.completeError));
+        final made = await done.future;
+        expect((made.width, made.height), (400, 200));
+        final px = (await made.toByteData())!;
+        int at(int x, int y) => px.getUint8((y * 400 + x) * 4);
+        for (var x = 20; x < 195; x++) {
+          expect(at(x, 100), inInclusiveRange(90, 165), reason: 'blurred at $x');
+        }
+        for (var x = 215; x < 400; x++) {
+          expect(at(x, 100), x ~/ 2 % 2 == 0 ? 0 : 255, reason: 'untouched at $x');
+        }
+      });
+    });
   });
 }

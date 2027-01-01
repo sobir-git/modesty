@@ -1,8 +1,8 @@
 # modesty
 
-On-device image filter for Flutter. It blurs **revealing product photos**: underwear, lingerie, swimwear, nudity and similar immodest pictures. It is not just a nudity detector. A small TensorFlow Lite model (1.4 MB, MobileOne S0, INT8) scores every image on the phone before the image is shown. No server is involved, and no image leaves the device.
+On-device image filter for Flutter. It blurs **revealing product photos**: underwear, lingerie, swimwear, nudity and similar immodest pictures. It is not just a nudity detector. A small TensorFlow Lite model (2.8 MB, MobileNetV4, INT8) looks at every image on the phone before the image is shown, and says **whether** to blur it and **which parts**. No server is involved, and no image leaves the device.
 
-It was built for shopping apps whose customers expect modest imagery: a product grid where a swimsuit listing shows up blurred rather than as a full photo.
+It was built for shopping apps whose customers expect modest imagery: a product grid where the swimsuit in a listing shows up blurred, and the rest of the photo stays.
 
 ```dart
 ModestImage(
@@ -12,7 +12,7 @@ ModestImage(
 ```
 
 - **Nothing unchecked is shown.** While a check runs, a placeholder is shown. The photo itself appears only after it passes, so it never flashes for a frame.
-- **Fast enough for a feed.** Images are decoded on the engine's background threads, and the model runs on its own isolate with 2 CPU threads, so the UI thread never waits. On a 2019 budget phone (Redmi Note 8T, Snapdragon 665), one check takes about 21 ms of model time plus about 65 ms to decode (medians), and frame times in a scrolling feed are the same with the filter on or off. Verdicts are cached in memory and on disk, so an image is checked once.
+- **Fast enough for a feed.** Images are decoded on the engine's background threads, and the model runs on its own isolate with 2 CPU threads, so the UI thread never waits. Most harmless images need only the first, small step of the model. Verdicts are cached in memory and on disk, so an image is checked once.
 - **Fails safe.** If the model cannot run (a damaged model file, an image that cannot be decoded), the image stays obscured by default. You can switch this to "show".
 - **Your look.** You supply the placeholder and the obscured look, or you use the default heavy blur with a small crossed-out eye.
 
@@ -71,6 +71,24 @@ ModestImage(
 - `derivedFrom:` names the original of a copy. The copy is obscured if either the copy or the original is obscured.
 - `ModestImage` does not take taps, so a product card stays tappable when its photo is obscured.
 
+### Blurring only the parts
+
+By default an obscured picture is blurred as a whole. Give a `partlyBuilder`, and only the revealing parts are, whenever the model knows them:
+
+```dart
+ModestImage(
+  url: url,
+  builder: (context) => Image(image: NetworkImage(url), fit: BoxFit.cover),
+  partlyBuilder: (context, result) =>
+      Image(image: ModestPartsImage(NetworkImage(url), result.area!), fit: BoxFit.cover),
+)
+```
+
+- `ModestPartsImage` wraps any `ImageProvider` and blurs the parts in the decoded picture itself. Crop it, zoom it, use it in a hero animation: the parts stay covered. Put a `ResizeImage` inside it, not around it.
+- `result.area` is a grid of 40×40 points over the whole picture. It is null when the model finds the picture revealing but not the place; then `obscuredBuilder` is used.
+- The areas are rough and can miss a part. Where a miss is unacceptable, leave `partlyBuilder` out.
+- A copy with `derivedFrom:` gets the parts of both pictures.
+
 ### Loading the bytes once
 
 The filter needs the encoded bytes. The default loader is a plain HTTP GET. If your app shows images through a disk cache (for example `cached_network_image`), have the check read from that same cache. Each photo is then downloaded once:
@@ -91,7 +109,7 @@ ModestyFilter(
 
 | Option | Default | Meaning |
 |---|---|---|
-| `threshold` | `0.455037385225296` | Images with a score at or above this value are obscured. |
+| `threshold` | `0.342302` | Images with a score at or above this value are obscured. At least `ModestyModel.earlyLine`. |
 | `onFailure` | `obscure` | `obscure` or `show` when the model cannot score an image. |
 | `enabled` | `true` | `false` shows everything (`ModestySource.disabled`). |
 | `revealObscured` | `false` | **Debug only.** Shows obscured images with their score. Never expose it to end users. It does not change or store any verdict. |
@@ -154,12 +172,13 @@ and in the manifest `<application android:networkSecurityConfig="@xml/network_se
 - **Tuned for e-commerce product photos** (marketplace listings, catalogue shots, detail images). On selfies, art, memes, medical images or screenshots it is untested and will be less reliable.
 - **The score is not a probability.** It ranks images. The threshold was chosen to catch most revealing photos, and that has a cost: some harmless photos are blurred too (skin-coloured products, close-ups, fitness wear). See [MODEL_CARD.md](MODEL_CARD.md) for measured rates.
 - **It makes mistakes in both directions.** Some revealing photos pass. Do not use it as the only safeguard where a miss is unacceptable.
+- **The parts are rough.** The map has 40×40 points. It can leave a part visible, most often small people in collages and unusual poses, and it sometimes covers harmless clothes.
 - **Whole image, 160 px.** The model sees the whole picture shrunk to 160×160. Small details in large collages or very tall description images can be missed.
 - **Animated images:** only the first frame is checked. **Video:** use `ModestVideo`, which checks 4 frames a second: something shorter can be missed.
 
 ## The web
 
-[`web/`](web/) holds the filter for ordinary web pages: `modesty.js` and the model as WebAssembly (`modesty.wasm`, and `modesty-nosimd.wasm` for browsers without SIMD; about 1 MB compressed, one of the two is loaded). It runs in a worker in the visitor's browser; no photo is sent anywhere. Photos only, no video.
+[`web/`](web/) holds the filter for ordinary web pages, still with the model before this one (MobileOne S0), which obscures whole pictures: `modesty.js` and the model as WebAssembly (`modesty.wasm`, and `modesty-nosimd.wasm` for browsers without SIMD; about 1 MB compressed, one of the two is loaded). It runs in a worker in the visitor's browser; no photo is sent anywhere. Photos only, no video.
 
 ```html
 <style>
@@ -181,38 +200,59 @@ and in the manifest `<application android:networkSecurityConfig="@xml/network_se
 
 ## Use without Flutter
 
-The model is an ordinary TFLite file, published in [`models/`](models/) together with its `SHA256SUMS`.
+The model is two ordinary TFLite files, published in [`models/`](models/) together with `SHA256SUMS`. (`modesty_mobileone_s0_160_int8.tflite` there is the model before this one, which the web version uses.)
 
-| | |
-|---|---|
-| File | `models/modesty_mobileone_s0_160_int8.tflite` (1,404,232 bytes) |
-| SHA-256 | `a24577edb523db589d6965ece8a342506f12cbca854c2a05c4b7a73ef91357c2` |
-| Input | one tensor `uint8[1, 160, 160, 4]`: **RGBA**, straight (not premultiplied) alpha, row-major, top-left first |
-| Output | one tensor `float32[1]`: score in [0, 1]; higher means more revealing |
-| Rule | obscure when `score >= 0.455037385225296` |
+| | Front | Back |
+|---|---|---|
+| File | `modesty_mnv4_front_80_int8.tflite` (531,824 bytes) | `modesty_mnv4_back_160_int8.tflite` (2,274,376 bytes) |
+| Input | the picture, `uint8[1, 80, 80, 4]` RGBA | the picture, `uint8[1, 160, 160, 4]` RGBA, and the two feature tensors of the front |
+| Output | score `float32[1]`, features `float32[1, 10, 10, 64]` and `float32[1, 5, 5, 96]` | score `float32[1]`, map `float32[1, 1, 40, 40]` |
+| Rule | harmless, stop, when `score < 0.108437` | obscure when `score >= 0.342302`; the parts are the points `>= 0.15`; none of them: the whole picture |
+
+Match the tensors by their shape, not by their order.
 
 Preprocessing:
 
 1. Decode the image with its colours as stored (no colour management beyond what the decoder normally applies).
-2. Resize the **whole** image to exactly 160×160. Squash it: no crop and no letterbox, so the aspect ratio is not kept.
-3. Pass the RGBA bytes as `uint8`. Do not normalise them: the model does that itself (it drops alpha, divides by 255, and applies ImageNet mean `(0.485, 0.456, 0.406)` and std `(0.229, 0.224, 0.225)`, then a sigmoid). The alpha channel is ignored, so for RGB images use 255.
-
-The model was trained and its threshold chosen on images resized by Flutter's decoder (Skia), which you get with `instantiateImageCodec(targetWidth: 160, targetHeight: 160)` and `rawStraightRgba`. Other resizers (Pillow, OpenCV) give slightly different pixels and therefore slightly different scores. Use an area or antialiased filter, not nearest-neighbour.
+2. Resize the **whole** image to exactly 160×160. Squash it: no crop and no letterbox. Use an antialiased filter: Pillow's `BILINEAR`, as in training, or Flutter's decoder (`instantiateImageCodec(targetWidth: 160, targetHeight: 160)` and `rawStraightRgba`), as in this package. Both give practically the same results.
+3. Make the 80×80 picture **from the 160×160 one** with an antialiased bilinear resize (weights 1, 3, 3, 1 on each axis, then rounded): `frontInput` in this package, or `torch.nn.functional.interpolate(x, size=80, mode="bilinear", antialias=True)`. A plain mean of 2×2 pixels gives other scores.
+4. Pass the bytes as `uint8`, not normalised: the model does that itself. Alpha is ignored; for RGB images use 255.
 
 ```python
-import numpy as np
+import numpy as np, torch
 from PIL import Image
 from ai_edge_litert.interpreter import Interpreter  # or tf.lite.Interpreter
 
-it = Interpreter(model_path="modesty_mobileone_s0_160_int8.tflite", num_threads=2)
-it.allocate_tensors()
-inp, out = it.get_input_details()[0], it.get_output_details()[0]
+def load(path):
+    it = Interpreter(model_path=path, num_threads=2)
+    it.allocate_tensors()
+    return it
 
-img = Image.open("photo.jpg").convert("RGBA").resize((160, 160), Image.Resampling.BOX)
-it.set_tensor(inp["index"], np.asarray(img, dtype=np.uint8)[None])
-it.invoke()
-score = float(it.get_tensor(out["index"])[0])
-print(score, "obscure" if score >= 0.455037385225296 else "show")
+def outputs(it):
+    return {tuple(t["shape"]): it.get_tensor(t["index"]) for t in it.get_output_details()}
+
+front, back = load("modesty_mnv4_front_80_int8.tflite"), load("modesty_mnv4_back_160_int8.tflite")
+rgb = np.asarray(Image.open("photo.jpg").convert("RGB").resize((160, 160), Image.Resampling.BILINEAR))
+x = torch.from_numpy(rgb.copy()).permute(2, 0, 1)[None].float()
+half = torch.nn.functional.interpolate(x, size=80, mode="bilinear", antialias=True).round().clamp(0, 255)
+half = half[0].permute(1, 2, 0).byte().numpy()
+rgba = lambda a: np.dstack([a, np.full(a.shape[:2], 255, np.uint8)])[None]
+
+front.set_tensor(front.get_input_details()[0]["index"], rgba(half))
+front.invoke()
+found = outputs(front)
+score = next(float(v.reshape(-1)[0]) for v in found.values() if v.size == 1)
+if score < 0.108437:
+    print(score, "show")
+else:
+    for t in back.get_input_details():
+        picture = t["dtype"] == np.uint8
+        back.set_tensor(t["index"], rgba(rgb) if picture else found[tuple(t["shape"])])
+    back.invoke()
+    said = outputs(back)
+    score = next(float(v.reshape(-1)[0]) for v in said.values() if v.size == 1)
+    parts = next(v.squeeze() >= 0.15 for v in said.values() if v.size > 1)  # 40 x 40, over the whole picture
+    print(score, "show" if score < 0.342302 else "obscure the parts" if parts.any() else "obscure all of it")
 ```
 
 ## Example

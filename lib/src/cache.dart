@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'area.dart';
+
 /// Where verdicts are kept between launches. [read] returns what [write]
 /// stored last, or null.
 abstract interface class ModestyStore {
@@ -51,6 +53,8 @@ class FileModestyStore implements ModestyStore {
 ///   only make an image *obscured*, never approve one: a safe verdict for one
 ///   size never vouches for another.
 ///
+/// With a score goes the area to obscure, if the model found one.
+///
 /// Scores, not verdicts, are stored (unrounded, so a score at the threshold
 /// keeps its side) and a new threshold needs no new runs.
 /// The data belongs to one model ([modelId]); a different model starts empty.
@@ -65,6 +69,9 @@ class ModestyCache {
   // least recently used.
   final Map<String, double> _exact = {};
   final Map<String, double> _variant = {};
+  // The areas of some of the keys above.
+  final Map<String, ModestyArea> _exactArea = {};
+  final Map<String, ModestyArea> _variantArea = {};
   Timer? _writeTimer;
   bool _dirty = false;
 
@@ -78,23 +85,27 @@ class ModestyCache {
     try {
       final data = await compute(_decode, raw);
       if (data['model'] != modelId) return;
-      _merge(_exact, data['exact']);
-      _merge(_variant, data['variant']);
+      _merge(_exact, _exactArea, data['exact'], data['exact_area']);
+      _merge(_variant, _variantArea, data['variant'], data['variant_area']);
     } catch (_) {
       // A damaged file is the same as no file.
     }
   }
 
-  void _merge(Map<String, double> into, Object? from) {
+  void _merge(Map<String, double> into, Map<String, ModestyArea> areas, Object? from, Object? fromAreas) {
     if (from is! Map) return;
     final fresh = Map.of(into);
     into.clear();
     for (final e in from.entries) {
       final v = e.value;
-      if (e.key is String && v is num && v.isFinite) into[e.key as String] = v.toDouble();
+      if (e.key is! String || v is! num || !v.isFinite) continue;
+      into[e.key as String] = v.toDouble();
+      if (fresh.containsKey(e.key)) continue;
+      final area = fromAreas is Map ? ModestyArea.decode(fromAreas[e.key]) : null;
+      if (area != null) areas[e.key as String] = area;
     }
     into.addAll(fresh); // newest last
-    _trim(into);
+    _trim(into, areas);
   }
 
   /// Score of exactly [key], or null.
@@ -103,20 +114,28 @@ class ModestyCache {
   /// Highest score seen for [variantKey], or null.
   double? variant(String variantKey) => _touch(_variant, variantKey);
 
+  /// The area that came with the score of [exact] or [variant]. Null: obscure
+  /// the whole picture.
+  ModestyArea? exactArea(String key) => _exactArea[key];
+  ModestyArea? variantArea(String variantKey) => _variantArea[variantKey];
+
   double? _touch(Map<String, double> map, String key) {
     final v = map.remove(key);
     if (v != null) map[key] = v;
     return v;
   }
 
-  void remember(String key, String? variantKey, double score) {
+  void remember(String key, String? variantKey, double score, {ModestyArea? area}) {
     _exact.remove(key);
     _exact[key] = score;
-    _trim(_exact);
+    _put(_exactArea, key, area);
+    _trim(_exact, _exactArea);
     if (variantKey != null) {
       final old = _variant.remove(variantKey);
-      _variant[variantKey] = old == null || score > old ? score : old;
-      _trim(_variant);
+      final higher = old == null || score > old;
+      _variant[variantKey] = higher ? score : old;
+      if (higher) _put(_variantArea, variantKey, area);
+      _trim(_variant, _variantArea);
     }
     _dirty = true;
     if (store != null) {
@@ -125,9 +144,19 @@ class ModestyCache {
     }
   }
 
-  void _trim(Map<String, double> map) {
+  static void _put(Map<String, ModestyArea> areas, String key, ModestyArea? area) {
+    if (area == null) {
+      areas.remove(key);
+    } else {
+      areas[key] = area;
+    }
+  }
+
+  void _trim(Map<String, double> map, Map<String, ModestyArea> areas) {
     while (map.length > maxEntries) {
-      map.remove(map.keys.first);
+      final oldest = map.keys.first;
+      map.remove(oldest);
+      areas.remove(oldest);
     }
   }
 
@@ -141,6 +170,8 @@ class ModestyCache {
       'model': modelId,
       'exact': {for (final e in _exact.entries) e.key: e.value},
       'variant': {for (final e in _variant.entries) e.key: e.value},
+      'exact_area': {for (final e in _exactArea.entries) e.key: e.value.encode()},
+      'variant_area': {for (final e in _variantArea.entries) e.key: e.value.encode()},
     });
     try {
       await store!.write(data);
@@ -153,6 +184,8 @@ class ModestyCache {
   Future<void> clear() async {
     _exact.clear();
     _variant.clear();
+    _exactArea.clear();
+    _variantArea.clear();
     _dirty = true;
     await flush();
   }

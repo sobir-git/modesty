@@ -4,7 +4,16 @@ Copyright 2026 Sobir Bobiev
 This product includes software and model weights licensed under the
 Apache License, Version 2.0 (see LICENSE).
 
-The model uses the MobileOne architecture described in:
+The model in the Flutter package (modesty_mnv4_*) uses the MobileNetV4
+architecture described in:
+  Danfeng Qin et al. "MobileNetV4: Universal Models for the Mobile
+  Ecosystem." ECCV 2024.
+Its backbone was initialised from ImageNet-trained weights of the timm
+project (Apache License 2.0, Copyright Ross Wightman) and then trained
+further, so the shipped weights are a modified derivative.
+
+The model of the web version (modesty_mobileone_*) uses the MobileOne
+architecture described in:
   Pavan Kumar Anasosalu Vasu, James Gabriel, Jeff Zhu, Oncel Tuzel,
   Anurag Ranjan. "MobileOne: An Improved One millisecond Mobile Backbone."
   CVPR 2023.
@@ -12,7 +21,7 @@ The model uses the MobileOne architecture described in:
 Runtime: TensorFlow Lite through the tflite_flutter package
 (Apache License 2.0, Copyright The TensorFlow Authors).
 
-The model's backbone was initialised from Apple's ImageNet-trained
+The MobileOne model's backbone was initialised from Apple's ImageNet-trained
 MobileOne-S0 weights (github.com/apple/ml-mobileone, via timm
 "mobileone_s0.apple_in1k") and then trained further, so the shipped
 weights are a modified derivative. Apple's original notice:

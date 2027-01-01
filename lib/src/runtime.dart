@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'area.dart';
+
 // TensorFlow Lite needs dart:ffi; the web gets a runtime that says so.
 export 'isolate_runtime_web.dart' if (dart.library.ffi) 'isolate_runtime_io.dart';
 
@@ -26,7 +28,13 @@ abstract interface class ModestyRuntime {
 
 /// One model answer with the time the interpreter took.
 class ModestyScore {
-  const ModestyScore(this.score, this.inferenceMicros);
+  const ModestyScore(this.score, this.inferenceMicros, {this.area, this.early = false});
   final double score;
   final int inferenceMicros;
+
+  /// The parts to obscure, when the back found some.
+  final ModestyArea? area;
+
+  /// The front alone was sure that the picture is harmless.
+  final bool early;
 }

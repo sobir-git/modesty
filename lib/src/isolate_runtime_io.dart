@@ -4,13 +4,15 @@ import 'dart:typed_data';
 
 import 'package:tflite_flutter/tflite_flutter.dart';
 
+import 'area.dart';
 import 'model.dart';
+import 'preprocess.dart';
 import 'runtime.dart';
 
 /// TensorFlow Lite on its own isolate: the UI thread never waits for it.
 ///
-/// The worker checks the model bytes against the SHA-256 pin and the tensor
-/// shapes before it accepts work, so a wrong or damaged file never scores.
+/// The worker checks both files against their SHA-256 and the tensor shapes
+/// before it accepts work, so a wrong or damaged file never scores.
 class IsolateRuntime implements ModestyRuntime {
   IsolateRuntime._(this._isolate, this._port);
 
@@ -18,19 +20,21 @@ class IsolateRuntime implements ModestyRuntime {
   final SendPort _port;
   bool _closed = false;
 
-  /// Starts the worker with [model] (the bytes of the model file).
-  /// Throws [ModestyModelException] if the file does not match [pin] or the
-  /// interpreter cannot be created.
+  /// Starts the worker with the bytes of the two model files. Throws
+  /// [ModestyModelException] if one does not match its pin or cannot be loaded.
   static Future<IsolateRuntime> start(
-    Uint8List model, {
-    String pin = ModestyModel.sha256,
+    Uint8List front,
+    Uint8List back, {
+    String frontPin = ModestyModel.frontSha256,
+    String backPin = ModestyModel.backSha256,
     int threads = 2,
   }) async {
     final replies = ReceivePort();
     final errors = ReceivePort();
     final isolate = await Isolate.spawn(
       _worker,
-      _Init(replies.sendPort, TransferableTypedData.fromList([model]), pin, threads),
+      _Init(replies.sendPort, TransferableTypedData.fromList([front]), TransferableTypedData.fromList([back]), frontPin,
+          backPin, threads),
       onError: errors.sendPort,
       errorsAreFatal: true,
       debugName: 'modesty',
@@ -79,10 +83,10 @@ class IsolateRuntime implements ModestyRuntime {
 }
 
 class _Init {
-  const _Init(this.reply, this.model, this.pin, this.threads);
+  const _Init(this.reply, this.front, this.back, this.frontPin, this.backPin, this.threads);
   final SendPort reply;
-  final TransferableTypedData model;
-  final String pin;
+  final TransferableTypedData front, back;
+  final String frontPin, backPin;
   final int threads;
 }
 
@@ -99,56 +103,120 @@ class _Failure {
 
 Future<void> _worker(_Init init) async {
   final inbox = ReceivePort();
-  Interpreter? interpreter;
+  _Net? net;
   try {
-    final bytes = init.model.materialize().asUint8List();
-    if (!ModestyModel.matchesPin(bytes, pin: init.pin)) {
-      init.reply.send(_Failure('pin_mismatch', 'Model file does not match its SHA-256 pin'));
+    final front = init.front.materialize().asUint8List(), back = init.back.materialize().asUint8List();
+    if (!ModestyModel.matchesPin(front, init.frontPin) || !ModestyModel.matchesPin(back, init.backPin)) {
+      init.reply.send(const _Failure('pin_mismatch', 'A model file does not match its SHA-256 pin'));
       inbox.close();
       return;
     }
-    final options = InterpreterOptions()..threads = init.threads;
-    interpreter = Interpreter.fromBuffer(bytes, options: options);
-    final input = interpreter.getInputTensor(0);
-    final output = interpreter.getOutputTensor(0);
-    final inShape = input.shape, outShape = output.shape;
-    const s = ModestyModel.inputSize;
-    final okIn = input.type == TensorType.uint8 && _same(inShape, const [1, s, s, 4]);
-    final okOut = output.type == TensorType.float32 && outShape.fold<int>(1, (a, b) => a * b) == 1;
-    if (!okIn || !okOut) {
-      interpreter.close();
-      init.reply.send(_Failure('bad_signature', 'in ${input.type} $inShape, out ${output.type} $outShape'));
+    net = _Net(front, back, init.threads);
+    final wrong = net.wrongShape();
+    if (wrong != null) {
+      net.close();
+      init.reply.send(_Failure('bad_signature', wrong));
       inbox.close();
       return;
     }
   } catch (e) {
-    interpreter?.close();
+    net?.close();
     init.reply.send(_Failure('load_failed', '$e'));
     inbox.close();
     return;
   }
   init.reply.send(inbox.sendPort);
 
-  final out = Float32List(1);
   await for (final message in inbox) {
     if (message == null) {
-      interpreter.close();
+      net.close();
       inbox.close();
       return;
     }
     if (message is! _Run) continue;
     try {
-      final watch = Stopwatch()..start();
-      interpreter.getInputTensor(0).setTo(message.input.materialize().asUint8List());
-      interpreter.invoke();
-      interpreter.getOutputTensor(0).copyTo(out);
-      watch.stop();
-      final score = out[0];
-      if (!score.isFinite || score < 0 || score > 1) throw StateError('Score out of range: $score');
-      message.reply.send(ModestyScore(score, watch.elapsedMicroseconds));
+      message.reply.send(net.score(message.input.materialize().asUint8List()));
     } catch (e) {
       message.reply.send(_Failure('inference_failed', '$e'));
     }
+  }
+}
+
+/// The two interpreters and the tensors that connect them.
+class _Net {
+  _Net(Uint8List front, Uint8List back, int threads)
+      : _front = Interpreter.fromBuffer(front, options: InterpreterOptions()..threads = threads) {
+    try {
+      _back = Interpreter.fromBuffer(back, options: InterpreterOptions()..threads = threads);
+    } catch (_) {
+      _front.close();
+      rethrow;
+    }
+  }
+
+  final Interpreter _front;
+  late final Interpreter _back;
+
+  static const _s = ModestyModel.inputSize, _f = ModestyModel.frontSize, _a = ModestyModel.areaSize;
+
+  static int _length(Tensor t) => t.shape.fold(1, (a, b) => a * b);
+  static Tensor _one(List<Tensor> all) => all.singleWhere((t) => _length(t) == 1);
+
+  /// What is not as expected, or null. The files are matched by shape, not by
+  /// the order of the tensors: an export may change the order.
+  String? wrongShape() {
+    final fi = _front.getInputTensors(), fo = _front.getOutputTensors();
+    final bi = _back.getInputTensors(), bo = _back.getOutputTensors();
+    bool picture(Tensor t, int side) => t.type == TensorType.uint8 && _same(t.shape, [1, side, side, 4]);
+    bool real(Tensor t) => t.type == TensorType.float32;
+    final features = fo.where((t) => _length(t) > 1).toList();
+    final ok = fi.length == 1 &&
+        picture(fi.single, _f) &&
+        fo.every(real) &&
+        fo.where((t) => _length(t) == 1).length == 1 &&
+        bi.where((t) => picture(t, _s)).length == 1 &&
+        bi.length == features.length + 1 &&
+        features.every((t) => bi.where((b) => real(b) && _same(b.shape, t.shape)).length == 1) &&
+        bo.length == 2 &&
+        bo.every(real) &&
+        bo.where((t) => _length(t) == 1).length == 1 &&
+        bo.where((t) => _length(t) == _a * _a).length == 1;
+    if (ok) return null;
+    String say(List<Tensor> l) => l.map((t) => '${t.type} ${t.shape}').join(', ');
+    return 'front ${say(fi)} -> ${say(fo)}; back ${say(bi)} -> ${say(bo)}';
+  }
+
+  ModestyScore score(Uint8List input) {
+    if (input.length != ModestyModel.inputLength) throw ArgumentError('Input has ${input.length} bytes');
+    final watch = Stopwatch()..start();
+    _front.getInputTensor(0).setTo(frontInput(input));
+    _front.invoke();
+    final fo = _front.getOutputTensors();
+    final early = _number(_one(fo));
+    if (early < ModestyModel.earlyLine) return ModestyScore(early, watch.elapsedMicroseconds, early: true);
+    for (final t in _back.getInputTensors()) {
+      if (t.type == TensorType.uint8) {
+        t.setTo(input);
+      } else {
+        t.data = fo.firstWhere((o) => _length(o) > 1 && _same(o.shape, t.shape)).data;
+      }
+    }
+    _back.invoke();
+    final bo = _back.getOutputTensors();
+    final score = _number(_one(bo));
+    final bytes = Uint8List.fromList(bo.firstWhere((t) => _length(t) > 1).data);
+    return ModestyScore(score, watch.elapsedMicroseconds, area: ModestyArea.fromMap(bytes.buffer.asFloat32List()));
+  }
+
+  static double _number(Tensor t) {
+    final v = Uint8List.fromList(t.data).buffer.asFloat32List()[0];
+    if (!v.isFinite || v < 0 || v > 1) throw StateError('Score out of range: $v');
+    return v;
+  }
+
+  void close() {
+    _front.close();
+    _back.close();
   }
 }
 

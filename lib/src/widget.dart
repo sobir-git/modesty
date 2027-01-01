@@ -7,6 +7,9 @@ import 'package:flutter/material.dart';
 
 import 'filter.dart';
 
+/// Builds a picture of which only [ModestyResult.area] is obscured.
+typedef ModestPartlyBuilder = Widget Function(BuildContext context, ModestyResult result);
+
 /// Builds the obscured look around the real [image].
 typedef ModestObscuredBuilder = Widget Function(BuildContext context, ModestyResult result, Widget image);
 
@@ -15,7 +18,10 @@ typedef ModestObscuredBuilder = Widget Function(BuildContext context, ModestyRes
 /// - While the check runs, [placeholderBuilder] is shown: the image itself
 ///   never appears unchecked, not even for one frame.
 /// - Safe: [builder] (your usual image widget, for example `Image.network`).
-/// - Obscured: [obscuredBuilder] around [builder] (default: [ModestBlur]).
+/// - Obscured, and the model knows which parts: [partlyBuilder], if you give
+///   one. Use [ModestPartsImage] in it.
+/// - Obscured otherwise: [obscuredBuilder] around [builder] (default:
+///   [ModestBlur]).
 ///
 /// The widget does not catch taps: a card stays tappable whatever the
 /// verdict. When the answer is already known (cached), the first frame
@@ -29,6 +35,7 @@ class ModestImage extends StatefulWidget {
     this.derivedFrom,
     this.filter,
     this.placeholderBuilder,
+    this.partlyBuilder,
     this.obscuredBuilder,
     this.revealedBuilder,
     this.onResult,
@@ -54,6 +61,10 @@ class ModestImage extends StatefulWidget {
 
   /// Shown while the check runs. Default: a light grey box.
   final WidgetBuilder? placeholderBuilder;
+
+  /// The picture with only [ModestyResult.area] obscured (never null here).
+  /// Without this builder the whole picture is obscured.
+  final ModestPartlyBuilder? partlyBuilder;
 
   /// Obscured look. Default: [ModestBlur] over the image.
   final ModestObscuredBuilder? obscuredBuilder;
@@ -144,8 +155,12 @@ class _ModestImageState extends State<ModestImage> {
   }
 
   static ModestyResult _combine(ModestyResult a, ModestyResult? b) {
-    if (b == null || a.obscured) return a;
-    return b.obscured ? b : a;
+    if (b == null || !b.obscured) return a;
+    if (!a.obscured) return b;
+    // Both: the parts of both, or the whole picture when one has none.
+    final x = a.area, y = b.area;
+    return ModestyResult(a.verdict, a.source,
+        score: a.score, error: a.error, area: x == null || y == null ? null : x | y);
   }
 
   void _set(ModestyResult r) {
@@ -158,8 +173,11 @@ class _ModestImageState extends State<ModestImage> {
   Widget build(BuildContext context) {
     final r = _result;
     if (r == null) return (widget.placeholderBuilder ?? _defaultPlaceholder)(context);
+    if (!r.obscured) return widget.builder(context);
+    if (!_filter.revealObscured.value && r.area != null && widget.partlyBuilder != null) {
+      return widget.partlyBuilder!(context, r);
+    }
     final image = widget.builder(context);
-    if (!r.obscured) return image;
     if (_filter.revealObscured.value) {
       return (widget.revealedBuilder ?? _defaultRevealed)(context, r, image);
     }

@@ -69,6 +69,7 @@ class ExampleApp extends StatelessWidget {
               child: ModestImage(
                 url: urls[i],
                 builder: (_) => Image.network(urls[i], fit: BoxFit.cover),
+                partlyBuilder: (_, r) => Image(image: ModestPartsImage(NetworkImage(urls[i]), r.area!), fit: BoxFit.cover),
                 onResult: (r) => debugPrint('${urls[i]} -> ${r.verdict.name}'),
               ),
             ),

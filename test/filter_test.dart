@@ -9,18 +9,18 @@ import 'support.dart';
 
 void main() {
   group('model pin', () {
-    test('bundled file matches the pinned SHA-256 and size', () {
-      final bytes = File('assets/models/modesty_mobileone_s0_160_int8.tflite').readAsBytesSync();
-      expect(bytes.length, ModestyModel.bytes);
-      expect(ModestyModel.digest(bytes), ModestyModel.sha256);
-      expect(ModestyModel.matchesPin(bytes), isTrue);
-      expect(ModestyModel.asset, endsWith('assets/models/modesty_mobileone_s0_160_int8.tflite'));
+    Uint8List file(String asset) => File(asset.replaceFirst('packages/modesty/', '')).readAsBytesSync();
+
+    test('the bundled files match their pins', () {
+      expect(ModestyModel.matchesPin(file(ModestyModel.frontAsset), ModestyModel.frontSha256), isTrue);
+      expect(ModestyModel.matchesPin(file(ModestyModel.backAsset), ModestyModel.backSha256), isTrue);
+      expect(ModestyModel.id, hasLength(16));
     });
 
     test('one changed byte fails the pin', () {
-      final bytes = File('assets/models/modesty_mobileone_s0_160_int8.tflite').readAsBytesSync();
+      final bytes = file(ModestyModel.backAsset);
       bytes[bytes.length ~/ 2] ^= 1;
-      expect(ModestyModel.matchesPin(bytes), isFalse);
+      expect(ModestyModel.matchesPin(bytes, ModestyModel.backSha256), isFalse);
     });
 
     test('a pin mismatch is permanent and obscures by default', () async {
@@ -50,7 +50,7 @@ void main() {
       final f = fakeFilter();
       // The fake scores whole hundredths, so test the rule on the cache path.
       f.cache.remember('at', null, ModestyModel.defaultThreshold);
-      f.cache.remember('below', null, 0.455037385225295);
+      f.cache.remember('below', null, ModestyModel.defaultThreshold - 1e-9);
       expect(f.peek('at')!.obscured, isTrue);
       expect(f.peek('below')!.obscured, isFalse);
     });
@@ -167,7 +167,69 @@ void main() {
     });
   });
 
+  group('area', () {
+    final top = areaOf((x, y) => y < 10), left = areaOf((x, y) => x < 10);
+
+    test('comes with an obscured answer, from the model, the cache and another size', () async {
+      final f = fakeFilter(
+        runtime: FakeRuntime()..area = top,
+        variantKeyOf: (k) => k.split('@').first,
+        images: {'p@400': image(0.9), 'ok': image(0.1)},
+      );
+      expect((await f.check('p@400'))!.area, top);
+      expect(f.peek('p@400')!.area, top);
+      expect(f.peek('p@800')!.area, top);
+      expect((await f.check('ok'))!.area, isNull);
+      expect(f.cache.exactArea('ok'), isNull, reason: 'a harmless picture needs none');
+    });
+
+    test('no point at the line: no area, so the whole picture is obscured', () {
+      expect(ModestyArea.fromMap(List.filled(1600, 0.149)), isNull);
+      expect(ModestyArea.fromMap(List.filled(1600, 0.15))!.share, 1);
+      expect(() => ModestyArea.fromMap(List.filled(1600, double.nan)), throwsArgumentError);
+      expect(() => ModestyArea.fromMap([1]), throwsArgumentError);
+    });
+
+    test('a damaged area is no area', () {
+      expect(ModestyArea.decode(top.encode()), top);
+      for (final bad in [null, 3, '', 'AAAA', '!', '${'A' * 266}==']) {
+        expect(ModestyArea.decode(bad), isNull);
+      }
+    });
+
+    test('inside the area nothing shows through, far outside everything does', () {
+      final n = ModestyArea.size * 4;
+      for (final a in [top, left, top | left]) {
+        final soft = a.soft();
+        for (var y = 0; y < n; y++) {
+          for (var x = 0; x < n; x++) {
+            if (a.at(x ~/ 4, y ~/ 4)) expect(soft[y * n + x], 255);
+          }
+        }
+      }
+      expect(top.soft()[n * n - 1], 0);
+    });
+  });
+
   group('cache', () {
+    test('keeps areas with their scores, and drops them with them', () async {
+      final store = _MemoryStore(), a = areaOf((x, y) => x == y);
+      await (ModestyCache(modelId: 'm', store: store)
+            ..remember('k', 'g', 0.7, area: a)
+            ..remember('k2', 'g', 0.5))
+          .flush();
+      final c = ModestyCache(modelId: 'm', store: store, maxEntries: 2);
+      await c.load();
+      expect(c.exactArea('k'), a);
+      expect(c.variantArea('g'), a, reason: 'the area of the highest score');
+      c
+        ..remember('k3', null, 0.1)
+        ..remember('k4', null, 0.1);
+      expect(c.exactArea('k'), isNull);
+      c.remember('g2', 'g', 0.9);
+      expect(c.variantArea('g'), isNull, reason: 'the higher score has no area');
+    });
+
     test('persists scores for the same model only', () async {
       final store = _MemoryStore();
       final a = ModestyCache(modelId: 'm1', store: store)..remember('k', 'g', 0.7);

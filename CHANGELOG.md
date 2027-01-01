@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
+- **Only the revealing parts are blurred.** `ModestyResult.area` says where they are, `ModestImage.partlyBuilder` draws such a picture, and the new `ModestPartsImage` is an image provider that blurs those parts in the picture itself, so cropping, zooming and hero animations work as before. Without a `partlyBuilder`, or when the model does not know the parts, the whole picture is obscured as before. Videos are still obscured as a whole.
+- New model in two files. A small first step looks at the picture at 80 px and lets surely harmless pictures stop there; only the others get the full look at 160 px. On our test photos it finds more revealing ones than the model before, with slightly more false blurs (MODEL_CARD.md). `ModestyResult.early` tells where the small step was enough.
+- Cached areas are kept with the scores. Verdicts of the old model are dropped.
+- Breaking: `ModestyModel.asset`, `sha256` and `bytes` are now `frontAsset`, `backAsset`, `frontSha256` and `backSha256`; `matchesPin` needs the pin; `IsolateRuntime.start` takes both files; a threshold below `ModestyModel.earlyLine` is refused.
+- The web version (`web/`) still uses the MobileOne model and obscures whole pictures.
 - `ModestVideoController.sampler`: keep chosen checked frames of a video as JPEGs (longer side at most 1280 px), for example to improve the model. Off by default; nothing leaves the app by itself. A `ModestVideoPlayer` of your own can offer it with `ModestVideoFrame.copy`.
 - New `web/`: the photo filter for ordinary web pages, with the model as WebAssembly. It runs in the visitor's browser.
 
